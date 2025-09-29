@@ -295,6 +295,7 @@ class IntegratorConfig
     {
         return [
             'Spryker',
+            'SprkerDemo',
             'SprykerShop',
             'SprykerMerchantPortal',
         ];
