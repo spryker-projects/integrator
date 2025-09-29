@@ -9,19 +9,32 @@ declare(strict_types=1);
 
 namespace SprykerSdkTest\Integrator\IntegratorLock;
 
+use SprykerSdk\Integrator\Executor\ProcessExecutor;
 use SprykerSdk\Integrator\IntegratorConfig;
+use SprykerSdk\Integrator\IntegratorLock\IntegratorLockCleaner;
 use SprykerSdk\Integrator\IntegratorLock\IntegratorLockReader;
 use SprykerSdk\Integrator\IntegratorLock\IntegratorLockWriter;
 use SprykerSdkTest\Integrator\BaseTestCase;
+use Symfony\Component\Filesystem\Filesystem;
+use Symfony\Component\Process\Process;
 
 class IntegratorLockTest extends BaseTestCase
 {
     /**
      * @return void
      */
+    protected function setUp(): void
+    {
+        @unlink(sys_get_temp_dir() . DIRECTORY_SEPARATOR . IntegratorConfig::INTEGRATOR_LOCK);
+        @unlink(sys_get_temp_dir() . DIRECTORY_SEPARATOR . '.gitignore');
+    }
+
+    /**
+     * @return void
+     */
     public function testWriteFileLock(): void
     {
-        $compareFilePath = './tests/_data/tests_files/spryker_lock_test_write_lock.json';
+        $compareFilePath = ROOT_TESTS . '/_data/composer/spryker_lock_test_write_lock.json';
         $lockData = [
             'Spryker.Test' => [
                 'wire-plugin' => [
@@ -32,7 +45,7 @@ class IntegratorLockTest extends BaseTestCase
                 ],
             ],
         ];
-        $tmpIntegratorLockFilePath = tempnam(sys_get_temp_dir(), 'integrator.lock.');
+        $tmpIntegratorLockFilePath = $this->createTmpIntegratorLockFilePath();
 
         $integratorLockWriter = $this->createIntegratorLockWriter($tmpIntegratorLockFilePath);
         $integratorLockWriter->storeLock($lockData);
@@ -50,8 +63,8 @@ class IntegratorLockTest extends BaseTestCase
      */
     public function testReadFileLock(): void
     {
-        $tmpIntegratorLockFilePath = tempnam(sys_get_temp_dir(), 'integrator.lock.');
-        $compareFilePath = './tests/_data/tests_files/spryker_lock_test_write_lock.json';
+        $tmpIntegratorLockFilePath = $this->createTmpIntegratorLockFilePath();
+        $compareFilePath = ROOT_TESTS . '/_data/composer/spryker_lock_test_write_lock.json';
 
         file_put_contents($tmpIntegratorLockFilePath, file_get_contents($compareFilePath));
 
@@ -65,18 +78,28 @@ class IntegratorLockTest extends BaseTestCase
     }
 
     /**
+     * @return void
+     */
+    public function testDeleteFileLock(): void
+    {
+        $tmpIntegratorLockFilePath = $this->createTmpIntegratorLockFilePath();
+
+        file_put_contents($tmpIntegratorLockFilePath, 'test');
+
+        $integratorLockCleaner = $this->createIntegratorLockCleaner($tmpIntegratorLockFilePath);
+        $integratorLockCleaner->deleteLock();
+
+        $this->assertFileDoesNotExist($tmpIntegratorLockFilePath);
+    }
+
+    /**
      * @param string $tmpIntegratorLockFilePath
      *
      * @return \SprykerSdk\Integrator\IntegratorLock\IntegratorLockWriter
      */
     private function createIntegratorLockWriter(string $tmpIntegratorLockFilePath): IntegratorLockWriter
     {
-        $integrotorConfigMock = $this->createMock(IntegratorConfig::class);
-
-        $integrotorConfigMock->method('getIntegratorLockFilePath')
-            ->willReturn($tmpIntegratorLockFilePath);
-
-        return new IntegratorLockWriter($integrotorConfigMock);
+        return new IntegratorLockWriter($this->mockIntegratorConfig($tmpIntegratorLockFilePath));
     }
 
     /**
@@ -86,12 +109,40 @@ class IntegratorLockTest extends BaseTestCase
      */
     private function createIntegratorLockReader(string $tmpIntegratorLockFilePath): IntegratorLockReader
     {
-        $integrotorConfigMock = $this->createMock(IntegratorConfig::class);
+        return new IntegratorLockReader($this->mockIntegratorConfig($tmpIntegratorLockFilePath));
+    }
 
-        $integrotorConfigMock->method('getIntegratorLockFilePath')
+    /**
+     * @param string $tmpIntegratorLockFilePath
+     *
+     * @return \SprykerSdk\Integrator\IntegratorLock\IntegratorLockCleaner
+     */
+    private function createIntegratorLockCleaner(string $tmpIntegratorLockFilePath): IntegratorLockCleaner
+    {
+        $processMock = $this->createMock(Process::class);
+        $processMock->method('getOutput')->willReturn('');
+
+        $processExecutorMock = $this->createMock(ProcessExecutor::class);
+        $processExecutorMock->method('execute')->willReturn($processMock);
+
+        return new IntegratorLockCleaner($this->mockIntegratorConfig($tmpIntegratorLockFilePath), $processExecutorMock, new Filesystem());
+    }
+
+    /**
+     * @param string $tmpIntegratorLockFilePath
+     *
+     * @return \SprykerSdk\Integrator\IntegratorConfig
+     */
+    private function mockIntegratorConfig(string $tmpIntegratorLockFilePath): IntegratorConfig
+    {
+        $integratorConfigMock = $this->createMock(IntegratorConfig::class);
+
+        $integratorConfigMock->method('getIntegratorLockFilePath')
             ->willReturn($tmpIntegratorLockFilePath);
+        $integratorConfigMock->method('getProjectRootDirectory')
+            ->willReturn(sys_get_temp_dir() . DIRECTORY_SEPARATOR);
 
-        return new IntegratorLockReader($integrotorConfigMock);
+        return $integratorConfigMock;
     }
 
     /**
@@ -102,5 +153,16 @@ class IntegratorLockTest extends BaseTestCase
     private function removeFile(string $path): void
     {
         $this->createFilesystem()->remove($path);
+    }
+
+    /**
+     * @return string
+     */
+    protected function createTmpIntegratorLockFilePath(): string
+    {
+        $tmpIntegratorLockFilePath = sys_get_temp_dir() . DIRECTORY_SEPARATOR . IntegratorConfig::INTEGRATOR_LOCK;
+        touch($tmpIntegratorLockFilePath);
+
+        return $tmpIntegratorLockFilePath;
     }
 }

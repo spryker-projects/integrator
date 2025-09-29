@@ -9,8 +9,15 @@ declare(strict_types=1);
 
 namespace SprykerSdk\Integrator\Builder\Creator;
 
+use PhpParser\Comment\Doc;
+use PhpParser\Modifiers;
 use PhpParser\Node\Expr\Array_;
-use PhpParser\Node\Stmt\Class_;
+use PhpParser\Node\Expr\ConstFetch;
+use PhpParser\Node\Identifier;
+use PhpParser\Node\Name;
+use PhpParser\Node\Name\FullyQualified;
+use PhpParser\Node\NullableType;
+use PhpParser\Node\Scalar\String_;
 use PhpParser\Node\Stmt\ClassMethod;
 use PhpParser\Node\Stmt\Expression;
 use PhpParser\Node\Stmt\Return_;
@@ -18,6 +25,8 @@ use PhpParser\NodeTraverser;
 use PhpParser\ParserFactory;
 use SprykerSdk\Integrator\Builder\Exception\LiteralValueParsingException;
 use SprykerSdk\Integrator\Builder\Exception\NotFoundReturnExpressionException;
+use SprykerSdk\Integrator\Builder\Finder\ClassNodeFinderInterface;
+use SprykerSdk\Integrator\Builder\Resolver\PrefixedConstNameResolverInterface;
 use SprykerSdk\Integrator\Builder\Visitor\AddMethodVisitor;
 use SprykerSdk\Integrator\Transfer\ClassInformationTransfer;
 
@@ -27,6 +36,11 @@ class MethodCreator extends AbstractMethodCreator implements MethodCreatorInterf
      * @var int
      */
     protected const SINGLE_TREE_RETURN_STATEMENT_COUNT_ELEMENTS = 1;
+
+    /**
+     * @var \SprykerSdk\Integrator\Builder\Finder\ClassNodeFinderInterface
+     */
+    protected ClassNodeFinderInterface $classNodeFinder;
 
     /**
      * @var \SprykerSdk\Integrator\Builder\Creator\MethodStatementsCreatorInterface
@@ -49,17 +63,24 @@ class MethodCreator extends AbstractMethodCreator implements MethodCreatorInterf
     protected $parserFactory;
 
     /**
+     * @param \SprykerSdk\Integrator\Builder\Finder\ClassNodeFinderInterface $classNodeFinder
      * @param \SprykerSdk\Integrator\Builder\Creator\MethodStatementsCreatorInterface $methodStatementsCreator
      * @param \SprykerSdk\Integrator\Builder\Creator\MethodDocBlockCreatorInterface $methodDocBlockCreator
      * @param \SprykerSdk\Integrator\Builder\Creator\MethodReturnTypeCreatorInterface $methodReturnTypeCreator
      * @param \PhpParser\ParserFactory $parserFactory
+     * @param \SprykerSdk\Integrator\Builder\Resolver\PrefixedConstNameResolverInterface $prefixedConstNameResolver
      */
     public function __construct(
+        ClassNodeFinderInterface $classNodeFinder,
         MethodStatementsCreatorInterface $methodStatementsCreator,
         MethodDocBlockCreatorInterface $methodDocBlockCreator,
         MethodReturnTypeCreatorInterface $methodReturnTypeCreator,
-        ParserFactory $parserFactory
+        ParserFactory $parserFactory,
+        PrefixedConstNameResolverInterface $prefixedConstNameResolver
     ) {
+        parent::__construct($prefixedConstNameResolver);
+
+        $this->classNodeFinder = $classNodeFinder;
         $this->methodStatementsCreator = $methodStatementsCreator;
         $this->methodDocBlockCreator = $methodDocBlockCreator;
         $this->methodReturnTypeCreator = $methodReturnTypeCreator;
@@ -69,25 +90,26 @@ class MethodCreator extends AbstractMethodCreator implements MethodCreatorInterf
     /**
      * @param \SprykerSdk\Integrator\Transfer\ClassInformationTransfer $classInformationTransfer
      * @param array|string|float|int|bool|null $value
+     * @param bool $isLiteral
      *
      * @throws \SprykerSdk\Integrator\Builder\Exception\LiteralValueParsingException
      *
      * @return array<array-key, \PhpParser\Node\Stmt>
      */
-    public function createMethodBody(ClassInformationTransfer $classInformationTransfer, $value): array
+    public function createMethodBody(ClassInformationTransfer $classInformationTransfer, $value, bool $isLiteral = false): array
     {
         if (is_array($value)) {
             return $this->createReturnArrayStatement($classInformationTransfer, $value);
         }
 
         $preparedValue = $this->createPreparedValueForParser($value);
-        $tree = $this->parserFactory->create(ParserFactory::PREFER_PHP7)->parse($preparedValue);
+        $tree = $this->parserFactory->createForHostVersion()->parse($preparedValue);
         if (!$tree) {
             throw new LiteralValueParsingException(sprintf('Value is not valid PHP code: `%s`', $value));
         }
 
         if ($this->isSingleReturnStatement($tree)) {
-            return $this->createSingleStatementMethodBody($classInformationTransfer, $tree, $value);
+            return $this->createSingleStatementMethodBody($classInformationTransfer, $tree, $value, $isLiteral);
         }
 
         return $tree;
@@ -120,16 +142,74 @@ class MethodCreator extends AbstractMethodCreator implements MethodCreatorInterf
         $value
     ): ClassInformationTransfer {
         $nodeTraverser = new NodeTraverser();
-        $returnType = $this->methodReturnTypeCreator->createMethodReturnType($value);
+        $parentReturnType = null;
+        $parentClassMethod = null;
+        if ($classInformationTransfer->getParent()) {
+            $parentClassMethod = $this->classNodeFinder->findMethodNode($classInformationTransfer->getParent(), $methodName);
+            $parentReturnType = $parentClassMethod ? $this->getReturnType($parentClassMethod) : null;
+        }
+        $returnType = $parentReturnType ?: $this->methodReturnTypeCreator->createMethodReturnType($value);
+        $flags = $parentClassMethod ? $this->getModifierFromClassMethod($parentClassMethod) : Modifiers::PUBLIC;
+        $docType = $parentClassMethod && $parentClassMethod->getDocComment() ?
+            new Doc($parentClassMethod->getDocComment()->getText()) :
+            $this->methodDocBlockCreator->createMethodDocBlock($value);
+
         $classMethod = new ClassMethod(
             $methodName,
-            ['flags' => Class_::MODIFIER_PUBLIC, 'returnType' => $returnType],
-            ['comments' => [$this->methodDocBlockCreator->createMethodDocBlock($value)]],
+            [
+                'flags' => $flags,
+                'returnType' => $returnType,
+            ],
+            [
+            'comments' =>
+                [
+                    $docType,
+                ],
+            ],
         );
+
+        $classMethod->stmts = [];
         $nodeTraverser->addVisitor(new AddMethodVisitor($classMethod));
 
         return $classInformationTransfer
-            ->setClassTokenTree($nodeTraverser->traverse($classInformationTransfer->getClassTokenTree()));
+            ->setTokenTree($nodeTraverser->traverse($classInformationTransfer->getTokenTree()));
+    }
+
+    /**
+     * @param \PhpParser\Node\Stmt\ClassMethod $classMethod
+     *
+     * @return mixed
+     */
+    public function getReturnType(ClassMethod $classMethod)
+    {
+        if (!$classMethod->getReturnType()) {
+            return null;
+        }
+        $returnType = null;
+        $parentReturnType = $classMethod->getReturnType();
+        $nullable = '';
+        if ($parentReturnType instanceof NullableType) {
+            $nullable = '?';
+            $parentReturnType = $parentReturnType->type;
+        }
+        if ($parentReturnType instanceof Identifier) {
+            return new Identifier($nullable . $parentReturnType->name);
+        }
+        if ($parentReturnType instanceof FullyQualified) {
+            return new FullyQualified($parentReturnType->toString());
+        }
+
+        return $returnType;
+    }
+
+    /**
+     * @param \PhpParser\Node\Stmt\ClassMethod $classMethod
+     *
+     * @return int
+     */
+    protected function getModifierFromClassMethod(ClassMethod $classMethod): int
+    {
+        return $classMethod->isProtected() ? Modifiers::PROTECTED : Modifiers::PUBLIC;
     }
 
     /**
@@ -159,12 +239,13 @@ class MethodCreator extends AbstractMethodCreator implements MethodCreatorInterf
      * @param \SprykerSdk\Integrator\Transfer\ClassInformationTransfer $classInformationTransfer
      * @param array<\PhpParser\Node\Stmt> $tree
      * @param mixed $value
+     * @param bool $isLiteral
      *
      * @throws \SprykerSdk\Integrator\Builder\Exception\NotFoundReturnExpressionException
      *
      * @return array<\PhpParser\Node\Stmt\Return_>
      */
-    protected function createSingleStatementMethodBody(ClassInformationTransfer $classInformationTransfer, array $tree, $value): array
+    protected function createSingleStatementMethodBody(ClassInformationTransfer $classInformationTransfer, array $tree, $value, bool $isLiteral): array
     {
         /** @var \PhpParser\Node\Stmt\Expression|null $returnExpression */
         $returnExpression = $tree[0] ?? null;
@@ -175,7 +256,11 @@ class MethodCreator extends AbstractMethodCreator implements MethodCreatorInterf
             return $this->createClassConstantReturnStatement($classInformationTransfer, $returnExpression);
         }
 
-        return [new Return_($returnExpression->expr)];
+        $returnExpression = !$isLiteral && $returnExpression->expr instanceof ConstFetch && !in_array((string)$returnExpression->expr->name, ['true', 'false'], true)
+            ? new String_((string)$returnExpression->expr->name)
+            : $returnExpression->expr;
+
+        return [new Return_($returnExpression)];
     }
 
     /**
@@ -184,25 +269,19 @@ class MethodCreator extends AbstractMethodCreator implements MethodCreatorInterf
      *
      * @return array<\PhpParser\Node\Stmt\Return_>
      */
-    protected function createClassConstantReturnStatement(
-        ClassInformationTransfer $classInformationTransfer,
-        Expression $expression
-    ): array {
+    protected function createClassConstantReturnStatement(ClassInformationTransfer $classInformationTransfer, Expression $expression): array
+    {
         /** @var \PhpParser\Node\Expr\ClassConstFetch $expressionStatement */
         $expressionStatement = $expression->expr;
         /** @var \PhpParser\Node\Identifier $expressionName */
         $expressionName = $expressionStatement->name;
         /** @var \PhpParser\Node\Name\FullyQualified $expressionClass */
         $expressionClass = $expressionStatement->class;
-        $returnExpressionClass = $this->getShortClassNameAndAddToClassInformation(
-            $classInformationTransfer,
-            $expressionClass->toString() . '::' . $expressionName->name,
-        );
-        $returnExpressionClassParts = explode('::', $returnExpressionClass);
-        $expressionClass->parts = [$returnExpressionClassParts[0]];
+        $expressionClass->name = (new Name([$expressionClass->toString()]))->name;
         $returnClassConstExpression = $this->createClassConstantExpression(
-            $returnExpressionClassParts[0],
-            $returnExpressionClassParts[1],
+            $classInformationTransfer,
+            $expressionClass->toString(),
+            $expressionName->name,
         );
 
         return [new Return_($returnClassConstExpression)];

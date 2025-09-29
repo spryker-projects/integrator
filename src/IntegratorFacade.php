@@ -10,22 +10,66 @@ declare(strict_types=1);
 namespace SprykerSdk\Integrator;
 
 use SprykerSdk\Integrator\Dependency\Console\InputOutputInterface;
+use SprykerSdk\Integrator\Transfer\IntegratorCommandArgumentsTransfer;
 
 class IntegratorFacade implements IntegratorFacadeInterface
 {
     use IntegratorFactoryAwareTrait;
 
     /**
-     * @param array<\SprykerSdk\Integrator\Transfer\ModuleTransfer> $moduleTransfers
      * @param \SprykerSdk\Integrator\Dependency\Console\InputOutputInterface $input
-     * @param bool $isDry
+     * @param \SprykerSdk\Integrator\Transfer\IntegratorCommandArgumentsTransfer $commandArgumentsTransfer
      *
-     * @return int
+     * @return void
      */
-    public function runInstallation(array $moduleTransfers, InputOutputInterface $input, bool $isDry = false): int
+    public function runModuleManifestInstallation(
+        InputOutputInterface $input,
+        IntegratorCommandArgumentsTransfer $commandArgumentsTransfer
+    ): void {
+        $this->getFactory()
+            ->createModuleManifestExecutor()
+            ->runModuleManifestExecution($input, $commandArgumentsTransfer);
+    }
+
+    /**
+     * @param \SprykerSdk\Integrator\Dependency\Console\InputOutputInterface $input
+     * @param \SprykerSdk\Integrator\Transfer\IntegratorCommandArgumentsTransfer $commandArgumentsTransfer
+     *
+     * @return void
+     */
+    public function runUpdateLock(
+        InputOutputInterface $input,
+        IntegratorCommandArgumentsTransfer $commandArgumentsTransfer
+    ): void {
+        $this->getFactory()
+            ->createModuleManifestExecutor()
+            ->runUpdateLock($input, $commandArgumentsTransfer);
+    }
+
+    /**
+     * @param \SprykerSdk\Integrator\Dependency\Console\InputOutputInterface $input
+     *
+     * @return void
+     */
+    public function runCleanLock(InputOutputInterface $input): void
     {
-        return $this->getFactory()
-            ->creatManifestExecutor()
-            ->runModuleManifestExecution($moduleTransfers, $input, $isDry);
+        $this->getFactory()
+            ->createModuleManifestExecutor()
+            ->runCleanLock($input);
+    }
+
+    /**
+     * @param \SprykerSdk\Integrator\Transfer\IntegratorCommandArgumentsTransfer $commandArgumentsTransfer
+     * @param \SprykerSdk\Integrator\Dependency\Console\InputOutputInterface $input
+     *
+     * @return void
+     */
+    public function generateDiff(
+        IntegratorCommandArgumentsTransfer $commandArgumentsTransfer,
+        InputOutputInterface $input
+    ): void {
+        $this->getFactory()
+            ->createReleaseGroupManifestExecutor()
+            ->generateDiff($commandArgumentsTransfer, $input);
     }
 }

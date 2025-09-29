@@ -9,6 +9,7 @@ declare(strict_types=1);
 
 namespace SprykerSdk\Integrator\Builder\Creator;
 
+use PhpParser\Node\Stmt\ClassMethod;
 use SprykerSdk\Integrator\Transfer\ClassInformationTransfer;
 
 interface MethodCreatorInterface
@@ -16,10 +17,11 @@ interface MethodCreatorInterface
     /**
      * @param \SprykerSdk\Integrator\Transfer\ClassInformationTransfer $classInformationTransfer
      * @param array|string|float|int|bool|null $value
+     * @param bool $isLiteral
      *
      * @return array<array-key, \PhpParser\Node\Stmt>
      */
-    public function createMethodBody(ClassInformationTransfer $classInformationTransfer, $value): array;
+    public function createMethodBody(ClassInformationTransfer $classInformationTransfer, $value, bool $isLiteral = false): array;
 
     /**
      * @param \SprykerSdk\Integrator\Transfer\ClassInformationTransfer $classInformationTransfer
@@ -33,4 +35,11 @@ interface MethodCreatorInterface
         string $methodName,
         $value
     ): ClassInformationTransfer;
+
+    /**
+     * @param \PhpParser\Node\Stmt\ClassMethod $classMethod
+     *
+     * @return mixed
+     */
+    public function getReturnType(ClassMethod $classMethod);
 }

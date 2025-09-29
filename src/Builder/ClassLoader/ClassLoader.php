@@ -9,35 +9,19 @@ declare(strict_types=1);
 
 namespace SprykerSdk\Integrator\Builder\ClassLoader;
 
-use PhpParser\Lexer;
-use PhpParser\NodeTraverser;
-use PhpParser\NodeVisitor\CloningVisitor;
-use PhpParser\NodeVisitor\NameResolver;
-use PhpParser\Parser;
-use ReflectionClass;
+use Composer\Autoload\ClassLoader as ComposerClassLoader;
+use PhpParser\Node;
+use PhpParser\Node\Stmt\Class_;
+use PhpParser\Node\Stmt\Namespace_;
+use PhpParser\NodeFinder;
 use SprykerSdk\Integrator\Transfer\ClassInformationTransfer;
 
-class ClassLoader implements ClassLoaderInterface
+class ClassLoader extends AbstractLoader implements ClassLoaderInterface
 {
     /**
-     * @var \PhpParser\Parser
+     * @var \Composer\Autoload\ClassLoader|null
      */
-    protected $parser;
-
-    /**
-     * @var \PhpParser\Lexer
-     */
-    protected $lexer;
-
-    /**
-     * @param \PhpParser\Parser $parser
-     * @param \PhpParser\Lexer $lexer
-     */
-    public function __construct(Parser $parser, Lexer $lexer)
-    {
-        $this->parser = $parser;
-        $this->lexer = $lexer;
-    }
+    private static ?ComposerClassLoader $composerClassLoader = null;
 
     /**
      * @param string $className
@@ -53,10 +37,8 @@ class ClassLoader implements ClassLoaderInterface
             ->setClassName($className)
             ->setFullyQualifiedClassName('\\' . $className);
 
-        $reflectionClass = new ReflectionClass($className);
-
-        $fileName = $reflectionClass->getFileName();
-        if (!$fileName) {
+        $fileName = $this->getFilePath($className);
+        if ($fileName === null || !realpath($fileName)) {
             return $classInformationTransfer;
         }
         $fileContents = file_get_contents($fileName);
@@ -67,15 +49,15 @@ class ClassLoader implements ClassLoaderInterface
         $originalSyntaxTree = $this->parser->parse($fileContents);
         $syntaxTree = $originalSyntaxTree ? $this->traverseOriginalSyntaxTree($originalSyntaxTree) : [];
 
-        $classInformationTransfer->setClassTokenTree($syntaxTree)
-            ->setOriginalClassTokenTree($originalSyntaxTree)
-            ->setTokens($this->lexer->getTokens())
-            ->setFilePath($fileName);
+        $classInformationTransfer->setTokenTree($syntaxTree)
+            ->setOriginalTokenTree($originalSyntaxTree)
+            ->setTokens($this->parser->getTokens())
+            ->setFilePath(realpath($fileName));
 
-        $parentClass = $reflectionClass->getParentClass();
+        $parentClass = $this->getParent($syntaxTree);
         if ($parentClass) {
             $classInformationTransfer->setParent(
-                $this->loadClass($parentClass->getName()),
+                $this->loadClass($parentClass),
             );
         }
 
@@ -83,16 +65,70 @@ class ClassLoader implements ClassLoaderInterface
     }
 
     /**
-     * @param array<\PhpParser\Node\Stmt> $originalSyntaxTree
+     * @param array $originalSyntaxTree
      *
-     * @return array<\PhpParser\Node>
+     * @return string|null
      */
-    protected function traverseOriginalSyntaxTree(array $originalSyntaxTree): array
+    protected function getParent(array $originalSyntaxTree): ?string
     {
-        $nodeTraverser = new NodeTraverser();
-        $nodeTraverser->addVisitor(new CloningVisitor());
-        $nodeTraverser->addVisitor(new NameResolver());
+        $namespace = (new NodeFinder())->findFirst($originalSyntaxTree, function (Node $node) {
+            return $node instanceof Namespace_;
+        });
 
-        return $nodeTraverser->traverse($originalSyntaxTree);
+        if (!($namespace instanceof Namespace_) || !$namespace->stmts) {
+            return null;
+        }
+
+        foreach ($namespace->stmts as $stmt) {
+            if (!($stmt instanceof Class_)) {
+                continue;
+            }
+            if ($stmt->extends) {
+                return $stmt->extends->toString();
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param string $className
+     *
+     * @return bool
+     */
+    public function classExist(string $className): bool
+    {
+        return (bool)$this->getFilePath($className);
+    }
+
+    /**
+     * @param string $className
+     *
+     * @return string|null
+     */
+    protected function getFilePath(string $className): ?string
+    {
+        return $this->getComposerClassLoader()->findFile(ltrim($className, '\\')) ?: null;
+    }
+
+    /**
+     * @phpcsSuppress Spryker.Internal.SprykerPreferStaticOverSelf.StaticVsSelf
+     *
+     * @return \Composer\Autoload\ClassLoader
+     */
+    protected function getComposerClassLoader(): ComposerClassLoader
+    {
+        if (static::$composerClassLoader === null) {
+            if (file_exists(APPLICATION_ROOT_DIR . '/vendor/autoload.php')) {
+                static::$composerClassLoader = require APPLICATION_ROOT_DIR . '/vendor/autoload.php';
+                static::$composerClassLoader->unregister();
+
+                return static::$composerClassLoader;
+            }
+
+            static::$composerClassLoader = require INTEGRATOR_ROOT_DIR . '/vendor/autoload.php';
+        }
+
+        return static::$composerClassLoader;
     }
 }

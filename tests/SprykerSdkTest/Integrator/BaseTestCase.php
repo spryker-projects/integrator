@@ -15,28 +15,31 @@ use PhpParser\NodeVisitor\NameResolver;
 use PHPUnit\Framework\TestCase as PHPUnitTestCase;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
-use SprykerSdk\Integrator\IntegratorConfig;
+use SprykerSdk\Integrator\Dependency\Console\InputOutputInterface;
+use SprykerSdk\Integrator\Dependency\Console\SymfonyConsoleInputOutputAdapter;
 use SprykerSdk\Integrator\IntegratorFactoryAwareTrait;
+use SprykerSdk\Integrator\Manifest\RepositoryRepositoryManifestReader;
 use SprykerSdk\Integrator\Transfer\ClassInformationTransfer;
+use SprykerSdk\Integrator\Transfer\IntegratorCommandArgumentsTransfer;
+use SprykerSdk\Integrator\Transfer\ModuleTransfer;
+use Symfony\Component\Console\Input\ArrayInput;
+use Symfony\Component\Console\Input\InputDefinition;
+use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Input\InputOption;
+use Symfony\Component\Console\Output\BufferedOutput;
+use Symfony\Component\Console\Output\OutputInterface;
+use Symfony\Component\Console\Style\SymfonyStyle;
 use Symfony\Component\Filesystem\Filesystem;
 use ZipArchive;
 
-class BaseTestCase extends PHPUnitTestCase
+abstract class BaseTestCase extends PHPUnitTestCase
 {
     use IntegratorFactoryAwareTrait;
 
     /**
-     * @return \SprykerSdk\Integrator\IntegratorConfig
-     */
-    public function getIntegratorConfig(): IntegratorConfig
-    {
-        return IntegratorConfig::getInstance();
-    }
-
-    /**
      * @return \Symfony\Component\Filesystem\Filesystem
      */
-    public function createFilesystem(): Filesystem
+    protected function createFilesystem(): Filesystem
     {
         return new Filesystem();
     }
@@ -44,7 +47,7 @@ class BaseTestCase extends PHPUnitTestCase
     /**
      * @return string
      */
-    public function getTempDirectoryPath(): string
+    protected function getTempDirectoryPath(): string
     {
         return APPLICATION_ROOT_DIR;
     }
@@ -52,7 +55,7 @@ class BaseTestCase extends PHPUnitTestCase
     /**
      * @return string
      */
-    public function getTempStandaloneModulesDirectoryPath(): string
+    protected function getTempStandaloneModulesDirectoryPath(): string
     {
         return APPLICATION_STANDALONE_MODULES_DIR;
     }
@@ -60,17 +63,33 @@ class BaseTestCase extends PHPUnitTestCase
     /**
      * @return string
      */
-    public function getDataDirectoryPath(): string
+    protected function getDataDirectoryPath(): string
     {
-        return ROOT_TESTS . DIRECTORY_SEPARATOR . DATA_DIRECTORY_NAME;
+        return DATA_PROVIDER_DIR;
     }
 
     /**
      * @return string
      */
-    public function getProjectMockPath(): string
+    protected function getProjectMockOriginalPath(): string
     {
-        return $this->getDataDirectoryPath() . DIRECTORY_SEPARATOR . 'project_mock';
+        return $this->getDataDirectoryPath() . DIRECTORY_SEPARATOR . 'integrator' . DIRECTORY_SEPARATOR . 'project_original';
+    }
+
+    /**
+     * @return string
+     */
+    protected function getProjectMockCurrentPath(): string
+    {
+        return $this->getDataDirectoryPath() . DIRECTORY_SEPARATOR . 'integrator' . DIRECTORY_SEPARATOR . 'project_current';
+    }
+
+    /**
+     * @return string
+     */
+    protected function getTestTmpDirPath(): string
+    {
+        return ROOT_TESTS . DIRECTORY_SEPARATOR . 'tmp';
     }
 
     /**
@@ -79,7 +98,7 @@ class BaseTestCase extends PHPUnitTestCase
      *
      * @return void
      */
-    public static function zipDir(string $dirPath, string $zipPath): void
+    protected static function zipDir(string $dirPath, string $zipPath): void
     {
         $zip = new ZipArchive();
         $zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE);
@@ -94,13 +113,28 @@ class BaseTestCase extends PHPUnitTestCase
             // Skip directories (they would be added automatically)
             if (!$file->isDir()) {
                 $filePath = $file->getRealPath();
-                $relativePath = substr($filePath, strlen($dirPath) + 1);
+                $relativePath = '/' . RepositoryRepositoryManifestReader::ARCHIVE_DIR . '/' . substr($filePath, strpos($filePath, 'Spryker/'));
 
                 $zip->addFile($filePath, $relativePath);
             }
         }
 
         $zip->close();
+    }
+
+    /**
+     * @param bool $isDry
+     * @param array<\SprykerSdk\Integrator\Transfer\ModuleTransfer> $ModuleTransfers
+     *
+     * @return \SprykerSdk\Integrator\Transfer\IntegratorCommandArgumentsTransfer
+     */
+    protected function createCommandArgumentsTransfer(bool $isDry = false, array $ModuleTransfers = []): IntegratorCommandArgumentsTransfer
+    {
+        $commandArgumentsTransfer = new IntegratorCommandArgumentsTransfer();
+        $commandArgumentsTransfer->setModules($ModuleTransfers);
+        $commandArgumentsTransfer->setIsDry($isDry);
+
+        return $commandArgumentsTransfer;
     }
 
     /**
@@ -120,8 +154,8 @@ class BaseTestCase extends PHPUnitTestCase
         $originalSyntaxTree = $parser->parse(file_get_contents($filePath));
         $syntaxTree = $this->traverseOriginalSyntaxTree($originalSyntaxTree);
 
-        $classInformationTransfer->setClassTokenTree($syntaxTree)
-            ->setOriginalClassTokenTree($originalSyntaxTree);
+        $classInformationTransfer->setTokenTree($syntaxTree)
+            ->setOriginalTokenTree($originalSyntaxTree);
 
         return $classInformationTransfer;
     }
@@ -138,5 +172,57 @@ class BaseTestCase extends PHPUnitTestCase
         $nodeTraverser->addVisitor(new NameResolver());
 
         return $nodeTraverser->traverse($originalSyntaxTree);
+    }
+
+    /**
+     * @param string|null $moduleName
+     * @param string|null $version
+     *
+     * @return \SprykerSdk\Integrator\Transfer\ModuleTransfer
+     */
+    protected function getModuleTransfer(?string $moduleName = null, ?string $version = null): ModuleTransfer
+    {
+        [$organization, $moduleName] = explode('.', $moduleName);
+
+        $module = (new ModuleTransfer())
+            ->setModule($moduleName)
+            ->setOrganization($organization);
+
+        $module->setVersion($version);
+
+        return $module;
+    }
+
+    /**
+     * @return \SprykerSdk\Integrator\Dependency\Console\SymfonyConsoleInputOutputAdapter
+     */
+    protected function buildSymfonyConsoleInputOutputAdapter(): SymfonyConsoleInputOutputAdapter
+    {
+        $io = new SymfonyStyle($this->buildInput(), $this->buildOutput());
+        $ioAdapter = new SymfonyConsoleInputOutputAdapter($io);
+        $ioAdapter->setNoIteration();
+
+        return $ioAdapter;
+    }
+
+    /**
+     * @return \Symfony\Component\Console\Input\InputInterface
+     */
+    protected function buildInput(): InputInterface
+    {
+        $verboseOption = new InputOption('verboseOption', null, InputOutputInterface::DEBUG);
+        $inputDefinition = new InputDefinition();
+
+        $inputDefinition->addOption($verboseOption);
+
+        return new ArrayInput([], $inputDefinition);
+    }
+
+    /**
+     * @return \Symfony\Component\Console\Output\OutputInterface
+     */
+    protected function buildOutput(): OutputInterface
+    {
+        return new BufferedOutput(OutputInterface::VERBOSITY_DEBUG);
     }
 }

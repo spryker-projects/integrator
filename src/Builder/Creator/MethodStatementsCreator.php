@@ -10,11 +10,13 @@ declare(strict_types=1);
 namespace SprykerSdk\Integrator\Builder\Creator;
 
 use PhpParser\BuilderFactory;
-use PhpParser\Node\Expr\ArrayItem;
+use PhpParser\Node\ArrayItem;
+use PhpParser\Node\Expr\Array_;
 use PhpParser\Node\Expr\ConstFetch;
 use PhpParser\Node\Expr\Variable;
 use PhpParser\Node\Identifier;
 use PhpParser\Node\Name;
+use PhpParser\Node\Scalar\LNumber;
 use PhpParser\Node\Scalar\String_;
 use SprykerSdk\Integrator\Transfer\ClassInformationTransfer;
 
@@ -64,17 +66,14 @@ class MethodStatementsCreator extends AbstractMethodCreator implements MethodSta
      * @param \SprykerSdk\Integrator\Transfer\ClassInformationTransfer $classInformationTransfer
      * @param mixed $value
      *
-     * @return array
+     * @return array<mixed>
      */
     protected function createNodeTreeFromStringValue(ClassInformationTransfer $classInformationTransfer, $value): array
     {
         $arrayItems = [];
-        $valueItems = explode(
-            '::',
-            $this->getShortClassNameAndAddToClassInformation($classInformationTransfer, $value),
-        );
+        $valueItems = explode('::', $value);
         $arrayItems[] = new ArrayItem(
-            $this->createClassConstantExpression($valueItems[0], $valueItems[1]),
+            $this->createClassConstantExpression($classInformationTransfer, $valueItems[0], $valueItems[1]),
         );
 
         return $arrayItems;
@@ -91,85 +90,104 @@ class MethodStatementsCreator extends AbstractMethodCreator implements MethodSta
         $arrayItems = [];
         foreach ($value as $key => $item) {
             $itemParts = [];
+            $keyParts = [];
+
+            if (!is_int($key)) {
+                $keyParts = explode('::', $key);
+            }
+
+            if (is_array($item)) {
+                $insideArrayItems = $this->createMethodStatementsFromValue($classInformationTransfer, $item);
+                $arrayItems[] = $this->createArrayItem($classInformationTransfer, [], $keyParts, $insideArrayItems);
+
+                continue;
+            }
 
             if (is_string($item)) {
-                $item = $this->getShortClassNameAndAddToClassInformation($classInformationTransfer, $item);
                 $itemParts = explode('::', $item);
             }
-            if (is_bool($item)) {
+
+            if (is_bool($item) || is_int($item)) {
                 $itemParts = [$item];
             }
 
-            if (is_int($key)) {
-                $arrayItems[] = $this->createArrayItem($itemParts);
-
-                continue;
-            }
-
-            $key = $this->getShortClassNameAndAddToClassInformation($classInformationTransfer, $key);
-            $keyParts = explode('::', $key);
-            if (is_array($item)) {
-                $insideArrayItems = $this->createMethodStatementsFromValue($classInformationTransfer, $item);
-                $arrayItems[] = $this->createArrayItem([], $keyParts, $insideArrayItems);
-
-                continue;
-            }
-
-            $arrayItems[] = $this->createArrayItem($itemParts, $keyParts);
+            $arrayItems[] = $this->createArrayItem($classInformationTransfer, $itemParts, $keyParts);
         }
 
         return $arrayItems;
     }
 
     /**
+     * @param \SprykerSdk\Integrator\Transfer\ClassInformationTransfer $classInformationTransfer
      * @param array $itemParts
      * @param array $keyParts
      * @param array $insideArrayItems
      *
-     * @return \PhpParser\Node\Expr\ArrayItem
+     * @return \PhpParser\Node\ArrayItem
      */
-    protected function createArrayItem(array $itemParts, array $keyParts = [], array $insideArrayItems = []): ArrayItem
-    {
+    protected function createArrayItem(
+        ClassInformationTransfer $classInformationTransfer,
+        array $itemParts,
+        array $keyParts = [],
+        array $insideArrayItems = []
+    ): ArrayItem {
         if (count($itemParts) === static::SIMPLE_VARIABLE_SEMICOLON_COUNT) {
-            return $this->createSingleSemicolonVariableArrayItem($itemParts, $keyParts);
+            return $this->createSingleSemicolonVariableArrayItem($classInformationTransfer, $itemParts, $keyParts);
+        }
+
+        if (!$keyParts && !$insideArrayItems) {
+            return new ArrayItem($this->createClassConstantExpression($classInformationTransfer, $itemParts[static::CONSTANT_TYPE_INDEX], $itemParts[static::CONSTANT_NAME_INDEX]));
+        }
+        $countKeyParts = count($keyParts);
+        $key = null;
+
+        if ($countKeyParts === 1) {
+            $key = $this->createValueExpression($keyParts[static::CONSTANT_TYPE_INDEX]);
+        }
+
+        if ($countKeyParts === 2) {
+            $key = $this->createClassConstantExpression($classInformationTransfer, $keyParts[static::CONSTANT_TYPE_INDEX], $keyParts[static::CONSTANT_NAME_INDEX]);
         }
 
         if ($insideArrayItems) {
             return new ArrayItem(
-                (new BuilderFactory())->val($insideArrayItems),
-                $this->createClassConstantExpression($keyParts[static::CONSTANT_TYPE_INDEX], $keyParts[static::CONSTANT_NAME_INDEX]),
-            );
-        }
-
-        if (!$keyParts) {
-            return new ArrayItem(
-                $this->createClassConstantExpression($itemParts[static::CONSTANT_TYPE_INDEX], $itemParts[static::CONSTANT_NAME_INDEX]),
+                (new BuilderFactory())->val(
+                    new Array_($insideArrayItems),
+                ),
+                $key,
             );
         }
 
         return new ArrayItem(
-            $this->createClassConstantExpression($keyParts[static::CONSTANT_TYPE_INDEX], $keyParts[static::CONSTANT_NAME_INDEX]),
-            $this->createClassConstantExpression($itemParts[static::CONSTANT_TYPE_INDEX], $itemParts[static::CONSTANT_NAME_INDEX]),
+            $this->createClassConstantExpression($classInformationTransfer, $itemParts[static::CONSTANT_TYPE_INDEX], $itemParts[static::CONSTANT_NAME_INDEX]),
+            $key,
         );
     }
 
     /**
+     * @param \SprykerSdk\Integrator\Transfer\ClassInformationTransfer $classInformationTransfer
      * @param array $itemParts
      * @param array $keyParts
      *
-     * @return \PhpParser\Node\Expr\ArrayItem
+     * @return \PhpParser\Node\ArrayItem
      */
-    protected function createSingleSemicolonVariableArrayItem(array $itemParts, array $keyParts): ArrayItem
+    protected function createSingleSemicolonVariableArrayItem(ClassInformationTransfer $classInformationTransfer, array $itemParts, array $keyParts): ArrayItem
     {
         if (in_array($itemParts[0], [true, false], true)) {
             return new ArrayItem(
                 new ConstFetch(new Name($itemParts[0] ? 'true' : 'false')),
-                $this->createClassConstantExpression($keyParts[static::CONSTANT_TYPE_INDEX], $keyParts[static::CONSTANT_NAME_INDEX]),
+                (count($keyParts) == 1) ?
+                    $this->createValueExpression($keyParts[static::CONSTANT_TYPE_INDEX]) :
+                    $this->createClassConstantExpression($classInformationTransfer, $keyParts[static::CONSTANT_TYPE_INDEX], $keyParts[static::CONSTANT_NAME_INDEX]),
             );
         }
+        $singleItemParts = [];
 
-        $singleItemParts = explode('->', trim($itemParts[0], '$()'));
-        if (count($singleItemParts) !== static::SIMPLE_VARIABLE_SEMICOLON_COUNT) {
+        if (is_string($itemParts[0])) {
+            $singleItemParts = explode('->', trim($itemParts[0], '$()'));
+        }
+        $countSingleItemParts = count($singleItemParts);
+        if ($countSingleItemParts && $countSingleItemParts !== static::SIMPLE_VARIABLE_SEMICOLON_COUNT) {
             return new ArrayItem(
                 (new BuilderFactory())->methodCall(
                     new Variable($singleItemParts[static::METHOD_TYPE_INDEX]),
@@ -177,10 +195,17 @@ class MethodStatementsCreator extends AbstractMethodCreator implements MethodSta
                 ),
             );
         }
+        $key = null;
+
+        if ($keyParts) {
+            $key = (count($keyParts) == 1) ?
+                $this->createValueExpression($keyParts[static::CONSTANT_TYPE_INDEX]) :
+                $this->createClassConstantExpression($classInformationTransfer, $keyParts[static::CONSTANT_TYPE_INDEX], $keyParts[static::CONSTANT_NAME_INDEX]);
+        }
 
         return new ArrayItem(
-            new String_($itemParts[0]),
-            $this->createClassConstantExpression($keyParts[static::CONSTANT_TYPE_INDEX], $keyParts[static::CONSTANT_NAME_INDEX]),
+            is_string($itemParts[0]) ? new String_($itemParts[0]) : new LNumber($itemParts[0]),
+            $key,
         );
     }
 }

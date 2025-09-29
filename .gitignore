@@ -20,11 +20,12 @@ nbproject/
 # tooling
 vendor/
 !tests/_data/project_mock/vendor/
-composer.lock
 !tests/_data/project_mock/composer.lock
+!tests/_data/composer/composer.lock
 .phpunit.result.cache
 
 # tests
+phpunit.xml
 tests/**/_generated/
 tests/_output/*
 !tests/_output/.gitkeep
@@ -32,3 +33,4 @@ tests/tmp
 
 # resources
 data/
+composer.lock

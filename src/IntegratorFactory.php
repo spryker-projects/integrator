@@ -9,12 +9,11 @@ declare(strict_types=1);
 
 namespace SprykerSdk\Integrator;
 
+use CzProject\GitPhp\Runners\CliRunner;
+use GuzzleHttp\Client;
 use PhpParser\BuilderFactory;
-use PhpParser\Lexer;
-use PhpParser\Lexer\Emulative;
 use PhpParser\NodeTraverser;
 use PhpParser\Parser;
-use PhpParser\Parser\Php7;
 use PhpParser\ParserFactory;
 use SprykerSdk\Integrator\Builder\ArgumentBuilder\ArgumentBuilder;
 use SprykerSdk\Integrator\Builder\ArgumentBuilder\ArgumentBuilderInterface;
@@ -29,6 +28,8 @@ use SprykerSdk\Integrator\Builder\ClassGenerator\ClassGenerator;
 use SprykerSdk\Integrator\Builder\ClassGenerator\ClassGeneratorInterface;
 use SprykerSdk\Integrator\Builder\ClassLoader\ClassLoader;
 use SprykerSdk\Integrator\Builder\ClassLoader\ClassLoaderInterface;
+use SprykerSdk\Integrator\Builder\ClassLoader\FileLoader;
+use SprykerSdk\Integrator\Builder\ClassLoader\FileLoaderInterface;
 use SprykerSdk\Integrator\Builder\ClassMetadataBuilder\ClassMetadataBuilder;
 use SprykerSdk\Integrator\Builder\ClassMetadataBuilder\ClassMetadataBuilderInterface;
 use SprykerSdk\Integrator\Builder\ClassModifier\ClassConstant\ClassConstantModifier;
@@ -61,18 +62,19 @@ use SprykerSdk\Integrator\Builder\ClassModifier\ClassInstanceModifierStrategy\Wi
 use SprykerSdk\Integrator\Builder\ClassModifier\ClassInstanceModifierStrategy\Wire\WireClassInstanceModifierStrategyInterface;
 use SprykerSdk\Integrator\Builder\ClassModifier\CommonClass\CommonClassModifier;
 use SprykerSdk\Integrator\Builder\ClassModifier\CommonClass\CommonClassModifierInterface;
+use SprykerSdk\Integrator\Builder\ClassModifier\ConfigFile\ConfigFileModifier;
+use SprykerSdk\Integrator\Builder\ClassModifier\ConfigFile\ConfigFileModifierInterface;
 use SprykerSdk\Integrator\Builder\ClassModifier\GlueRelationship\Unwire\UnwireGlueRelationshipModifier;
 use SprykerSdk\Integrator\Builder\ClassModifier\GlueRelationship\Unwire\UnwireGlueRelationshipModifierInterface;
 use SprykerSdk\Integrator\Builder\ClassModifier\GlueRelationship\Wire\WireGlueRelationshipModifier;
 use SprykerSdk\Integrator\Builder\ClassModifier\GlueRelationship\Wire\WireGlueRelationshipModifierInterface;
 use SprykerSdk\Integrator\Builder\ClassResolver\ClassResolver;
 use SprykerSdk\Integrator\Builder\ClassResolver\ClassResolverInterface;
-use SprykerSdk\Integrator\Builder\ClassWriter\ClassFileWriter;
-use SprykerSdk\Integrator\Builder\ClassWriter\ClassFileWriterInterface;
 use SprykerSdk\Integrator\Builder\ConfigurationEnvironmentBuilder\ArrayConfigurationEnvironmentStrategy;
 use SprykerSdk\Integrator\Builder\ConfigurationEnvironmentBuilder\BooleanConfigurationEnvironmentStrategy;
 use SprykerSdk\Integrator\Builder\ConfigurationEnvironmentBuilder\ClassConfigurationEnvironmentStrategy;
 use SprykerSdk\Integrator\Builder\ConfigurationEnvironmentBuilder\ConfigurationEnvironmentStrategyInterface;
+use SprykerSdk\Integrator\Builder\ConfigurationEnvironmentBuilder\ConstantConfigurationEnvironmentStrategy;
 use SprykerSdk\Integrator\Builder\ConfigurationEnvironmentBuilder\DefaultConfigurationEnvironmentStrategy;
 use SprykerSdk\Integrator\Builder\ConfigurationEnvironmentBuilder\LiteralConfigurationEnvironmentStrategy;
 use SprykerSdk\Integrator\Builder\ConfigurationEnvironmentBuilder\StringConfigurationEnvironmentStrategy;
@@ -84,25 +86,65 @@ use SprykerSdk\Integrator\Builder\Creator\MethodReturnTypeCreator;
 use SprykerSdk\Integrator\Builder\Creator\MethodReturnTypeCreatorInterface;
 use SprykerSdk\Integrator\Builder\Creator\MethodStatementsCreator;
 use SprykerSdk\Integrator\Builder\Creator\MethodStatementsCreatorInterface;
+use SprykerSdk\Integrator\Builder\Extractor\ExpressionExtractor;
+use SprykerSdk\Integrator\Builder\Extractor\ExpressionExtractorInterface;
+use SprykerSdk\Integrator\Builder\Extractor\ValueExtractor\ValueExtractorStrategyCollection;
+use SprykerSdk\Integrator\Builder\FileBuilderFacade;
+use SprykerSdk\Integrator\Builder\FileNormalizer\CodeSnifferCommandExecutor;
+use SprykerSdk\Integrator\Builder\FileNormalizer\CodeSnifferCompositeNormalizer;
+use SprykerSdk\Integrator\Builder\FileNormalizer\CodeSniffStyleFileNormalizer;
+use SprykerSdk\Integrator\Builder\FileNormalizer\FileNormalizerInterface;
+use SprykerSdk\Integrator\Builder\FileNormalizer\FileNormalizersExecutor;
+use SprykerSdk\Integrator\Builder\FileNormalizer\FileNormalizersExecutorInterface;
+use SprykerSdk\Integrator\Builder\FileNormalizer\PhpCSFixerFileNormalizer;
+use SprykerSdk\Integrator\Builder\FileStorage\FileStorageFactory;
+use SprykerSdk\Integrator\Builder\FileStorage\FileStorageInterface;
+use SprykerSdk\Integrator\Builder\FileWriter\FileWriter;
+use SprykerSdk\Integrator\Builder\FileWriter\FileWriterInterface;
+use SprykerSdk\Integrator\Builder\Finder\ClassConstantFinder;
+use SprykerSdk\Integrator\Builder\Finder\ClassConstantFinderInterface;
 use SprykerSdk\Integrator\Builder\Finder\ClassNodeFinder;
 use SprykerSdk\Integrator\Builder\Finder\ClassNodeFinderInterface;
+use SprykerSdk\Integrator\Builder\PartialParser\ExpressionPartialParser;
+use SprykerSdk\Integrator\Builder\PartialParser\ExpressionPartialParserInterface;
 use SprykerSdk\Integrator\Builder\Printer\ClassDiffPrinter;
 use SprykerSdk\Integrator\Builder\Printer\ClassDiffPrinterInterface;
 use SprykerSdk\Integrator\Builder\Printer\ClassPrinter;
+use SprykerSdk\Integrator\Builder\Resolver\PrefixedConstNameResolver;
+use SprykerSdk\Integrator\Builder\Resolver\PrefixedConstNameResolverInterface;
 use SprykerSdk\Integrator\Builder\Visitor\PluginPositionResolver\PluginPositionResolver;
 use SprykerSdk\Integrator\Builder\Visitor\PluginPositionResolver\PluginPositionResolverInterface;
+use SprykerSdk\Integrator\Communication\ReleaseApp\ModuleRatingFetcher;
+use SprykerSdk\Integrator\Communication\ReleaseApp\ModuleRatingFetcherInterface;
+use SprykerSdk\Integrator\Communication\ReleaseApp\ModuleRatingResponseMapper;
 use SprykerSdk\Integrator\Composer\ComposerLockReader;
 use SprykerSdk\Integrator\Composer\ComposerLockReaderInterface;
+use SprykerSdk\Integrator\Configuration\ConfigurationProvider;
+use SprykerSdk\Integrator\Configuration\ConfigurationProviderInterface;
 use SprykerSdk\Integrator\Executor\ManifestExecutor;
 use SprykerSdk\Integrator\Executor\ManifestExecutorInterface;
+use SprykerSdk\Integrator\Executor\Module\ModuleManifestExecutor;
+use SprykerSdk\Integrator\Executor\Module\ModuleManifestExecutorInterface;
+use SprykerSdk\Integrator\Executor\ProcessExecutor;
+use SprykerSdk\Integrator\Executor\ReleaseGroup\DiffGenerator;
+use SprykerSdk\Integrator\FileStorage\BucketFileStorage;
+use SprykerSdk\Integrator\FileStorage\BucketFileStorageInterface;
+use SprykerSdk\Integrator\Filter\ManifestsFiltersExecutor;
+use SprykerSdk\Integrator\Filter\ManifestsFiltersExecutorInterface;
+use SprykerSdk\Integrator\Filter\RatingBasedManifestFilter\ManifestToModulesRatingRequestMapper;
+use SprykerSdk\Integrator\Filter\RatingBasedManifestFilter\RatingBasedManifestsFilter;
 use SprykerSdk\Integrator\Helper\ClassHelper;
 use SprykerSdk\Integrator\Helper\ClassHelperInterface;
+use SprykerSdk\Integrator\IntegratorLock\IntegratorLockCleaner;
+use SprykerSdk\Integrator\IntegratorLock\IntegratorLockCleanerInterface;
 use SprykerSdk\Integrator\IntegratorLock\IntegratorLockReader;
 use SprykerSdk\Integrator\IntegratorLock\IntegratorLockReaderInterface;
 use SprykerSdk\Integrator\IntegratorLock\IntegratorLockWriter;
 use SprykerSdk\Integrator\IntegratorLock\IntegratorLockWriterInterface;
-use SprykerSdk\Integrator\Manifest\ManifestReader;
-use SprykerSdk\Integrator\Manifest\ManifestReaderInterface;
+use SprykerSdk\Integrator\Manifest\FileBucketManifestReader;
+use SprykerSdk\Integrator\Manifest\FileBucketManifestReaderInterface;
+use SprykerSdk\Integrator\Manifest\RepositoryManifestReaderInterface;
+use SprykerSdk\Integrator\Manifest\RepositoryRepositoryManifestReader;
 use SprykerSdk\Integrator\ManifestStrategy\AddConfigArrayElementManifestStrategy;
 use SprykerSdk\Integrator\ManifestStrategy\ConfigureEnvManifestStrategy;
 use SprykerSdk\Integrator\ManifestStrategy\ConfigureModuleManifestStrategy;
@@ -111,14 +153,19 @@ use SprykerSdk\Integrator\ManifestStrategy\ExecuteConsoleManifestStrategy;
 use SprykerSdk\Integrator\ManifestStrategy\GlossaryManifestStrategy;
 use SprykerSdk\Integrator\ManifestStrategy\ManifestStrategyInterface;
 use SprykerSdk\Integrator\ManifestStrategy\UnwireGlueRelationshipManifestStrategy;
+use SprykerSdk\Integrator\ManifestStrategy\UnwireNavigationManifestStrategy;
 use SprykerSdk\Integrator\ManifestStrategy\UnwirePluginManifestStrategy;
 use SprykerSdk\Integrator\ManifestStrategy\UnwireWidgetManifestStrategy;
 use SprykerSdk\Integrator\ManifestStrategy\WireGlueRelationshipManifestStrategy;
 use SprykerSdk\Integrator\ManifestStrategy\WireNavigationManifestStrategy;
 use SprykerSdk\Integrator\ManifestStrategy\WirePluginManifestStrategy;
+use SprykerSdk\Integrator\ManifestStrategy\WireSchemaManifestStrategy;
+use SprykerSdk\Integrator\ManifestStrategy\WireTransferManifestStrategy;
 use SprykerSdk\Integrator\ManifestStrategy\WireWidgetManifestStrategy;
-use SprykerSdk\Integrator\ModuleFinder\ModuleFinderFacade;
-use SprykerSdk\Integrator\ModuleFinder\ModuleFinderFacadeInterface;
+use SprykerSdk\Integrator\VersionControlSystem\GitRepository;
+use SprykerSdk\Utils\Infrastructure\Service\ProcessRunnerService;
+use SprykerSdk\Utils\Infrastructure\Service\ProcessRunnerServiceInterface;
+use Symfony\Component\Filesystem\Filesystem;
 
 class IntegratorFactory
 {
@@ -131,14 +178,51 @@ class IntegratorFactory
     }
 
     /**
+     * @return \SprykerSdk\Integrator\Executor\Module\ModuleManifestExecutorInterface
+     */
+    public function createModuleManifestExecutor(): ModuleManifestExecutorInterface
+    {
+        return new ModuleManifestExecutor(
+            $this->createIntegratorLockReader(),
+            $this->createIntegratorLockWriter(),
+            $this->createIntegratorLockCleaner(),
+            $this->createRepositoryManifestReader(),
+            $this->createManifestExecutor(),
+            $this->createComposerLockReader(),
+            $this->createManifestsFiltersExecutor(),
+        );
+    }
+
+    /**
+     * @return \SprykerSdk\Integrator\Executor\ReleaseGroup\DiffGenerator
+     */
+    public function createReleaseGroupManifestExecutor(): DiffGenerator
+    {
+        return new DiffGenerator(
+            $this->createFileBucketManifestReader(),
+            $this->createBucketFileStorage(),
+            $this->createManifestExecutor(),
+            $this->createGitRepository(),
+        );
+    }
+
+    /**
+     * @param string|null $pathToRepository
+     *
+     * @return \SprykerSdk\Integrator\VersionControlSystem\GitRepository
+     */
+    public function createGitRepository(?string $pathToRepository = null): GitRepository
+    {
+        return new GitRepository($pathToRepository ?? APPLICATION_ROOT_DIR, new CliRunner());
+    }
+
+    /**
      * @return \SprykerSdk\Integrator\Executor\ManifestExecutorInterface
      */
-    public function creatManifestExecutor(): ManifestExecutorInterface
+    public function createManifestExecutor(): ManifestExecutorInterface
     {
         return new ManifestExecutor(
-            $this->createIntegratorLockReader(),
-            $this->createManifestReader(),
-            $this->createIntegratorLockWriter(),
+            $this->createFileNormalizersExecutor(),
             $this->getManifestStrategies(),
         );
     }
@@ -160,6 +244,14 @@ class IntegratorFactory
     }
 
     /**
+     * @return \SprykerSdk\Integrator\IntegratorLock\IntegratorLockCleanerInterface
+     */
+    public function createIntegratorLockCleaner(): IntegratorLockCleanerInterface
+    {
+        return new IntegratorLockCleaner($this->getConfig(), new ProcessExecutor(), $this->createFilesystem());
+    }
+
+    /**
      * @return \SprykerSdk\Integrator\Composer\ComposerLockReaderInterface
      */
     public function createComposerLockReader(): ComposerLockReaderInterface
@@ -168,11 +260,29 @@ class IntegratorFactory
     }
 
     /**
-     * @return \SprykerSdk\Integrator\Manifest\ManifestReaderInterface
+     * @return \SprykerSdk\Integrator\Manifest\RepositoryManifestReaderInterface
      */
-    public function createManifestReader(): ManifestReaderInterface
+    public function createRepositoryManifestReader(): RepositoryManifestReaderInterface
     {
-        return new ManifestReader($this->createComposerLockReader(), $this->getConfig());
+        return new RepositoryRepositoryManifestReader($this->createComposerLockReader(), $this->getConfig());
+    }
+
+    /**
+     * @return \SprykerSdk\Integrator\Manifest\FileBucketManifestReaderInterface
+     */
+    public function createFileBucketManifestReader(): FileBucketManifestReaderInterface
+    {
+        return new FileBucketManifestReader(
+            $this->createBucketFileStorage(),
+        );
+    }
+
+    /**
+     * @return \SprykerSdk\Integrator\FileStorage\BucketFileStorageInterface
+     */
+    public function createBucketFileStorage(): BucketFileStorageInterface
+    {
+        return new BucketFileStorage($this->getConfig());
     }
 
     /**
@@ -184,6 +294,8 @@ class IntegratorFactory
             $this->getConfig(),
             $this->createClassHelper(),
             $this->createClassMetadataBuilder(),
+            $this->createClassLoader(),
+            $this->createClassNodeFinder(),
         );
     }
 
@@ -196,6 +308,8 @@ class IntegratorFactory
             $this->getConfig(),
             $this->createClassHelper(),
             $this->createClassMetadataBuilder(),
+            $this->createClassLoader(),
+            $this->createClassNodeFinder(),
         );
     }
 
@@ -207,6 +321,8 @@ class IntegratorFactory
         return new AddConfigArrayElementManifestStrategy(
             $this->getConfig(),
             $this->createClassHelper(),
+            $this->createClassLoader(),
+            $this->createClassNodeFinder(),
         );
     }
 
@@ -262,6 +378,9 @@ class IntegratorFactory
         return new ConfigureEnvManifestStrategy(
             $this->getConfig(),
             $this->createClassHelper(),
+            $this->createExpressionsValueExtractor(),
+            $this->createConfigFileModifier(),
+            $this->createFileBuilderFacade(),
             $this->getConfigurationEnvironmentStrategies(),
         );
     }
@@ -276,6 +395,7 @@ class IntegratorFactory
             $this->createBooleanConfigurationEnvironmentStrategy(),
             $this->createArrayConfigurationEnvironmentStrategy(),
             $this->createClassConfigurationEnvironmentStrategy(),
+            $this->createConstantConfigurationEnvironmentStrategy(),
             $this->createLiteralConfigurationEnvironmentStrategy(),
             $this->createDefaultConfigurationEnvironmentStrategy(),
         ];
@@ -295,6 +415,14 @@ class IntegratorFactory
     public function createClassConfigurationEnvironmentStrategy(): ConfigurationEnvironmentStrategyInterface
     {
         return new ClassConfigurationEnvironmentStrategy();
+    }
+
+    /**
+     * @return \SprykerSdk\Integrator\Builder\ConfigurationEnvironmentBuilder\ConstantConfigurationEnvironmentStrategy
+     */
+    public function createConstantConfigurationEnvironmentStrategy(): ConstantConfigurationEnvironmentStrategy
+    {
+        return new ConstantConfigurationEnvironmentStrategy();
     }
 
     /**
@@ -385,6 +513,39 @@ class IntegratorFactory
     }
 
     /**
+     * @return \SprykerSdk\Integrator\ManifestStrategy\ManifestStrategyInterface
+     */
+    public function createUnwireNavigationManifestStrategy(): ManifestStrategyInterface
+    {
+        return new UnwireNavigationManifestStrategy(
+            $this->getConfig(),
+            $this->createClassHelper(),
+        );
+    }
+
+    /**
+     * @return \SprykerSdk\Integrator\ManifestStrategy\ManifestStrategyInterface
+     */
+    public function createWireTransferManifestStrategy(): ManifestStrategyInterface
+    {
+        return new WireTransferManifestStrategy(
+            $this->getConfig(),
+            $this->createFilesystem(),
+        );
+    }
+
+    /**
+     * @return \SprykerSdk\Integrator\ManifestStrategy\ManifestStrategyInterface
+     */
+    public function createWireSchemaManifestStrategy(): ManifestStrategyInterface
+    {
+        return new WireSchemaManifestStrategy(
+            $this->getConfig(),
+            $this->createFilesystem(),
+        );
+    }
+
+    /**
      * @return \SprykerSdk\Integrator\Builder\ClassMetadataBuilder\ClassMetadataBuilderInterface
      */
     public function createClassMetadataBuilder(): ClassMetadataBuilderInterface
@@ -393,11 +554,72 @@ class IntegratorFactory
     }
 
     /**
-     * @return \SprykerSdk\Integrator\Builder\ClassWriter\ClassFileWriterInterface
+     * @return \SprykerSdk\Integrator\Builder\FileWriter\FileWriterInterface
      */
-    public function createClassFileWriter(): ClassFileWriterInterface
+    public function createFileWriter(): FileWriterInterface
     {
-        return new ClassFileWriter($this->createClassPrinter());
+        return new FileWriter($this->createClassPrinter(), $this->createFileStorage());
+    }
+
+    /**
+     * @return \SprykerSdk\Integrator\Builder\FileNormalizer\FileNormalizersExecutorInterface
+     */
+    public function createFileNormalizersExecutor(): FileNormalizersExecutorInterface
+    {
+        return new FileNormalizersExecutor(
+            $this->createFileStorage(),
+            [
+                $this->createCodeSnifferCompositeNormalizer(),
+            ],
+        );
+    }
+
+    /**
+     * @return \SprykerSdk\Integrator\Builder\FileNormalizer\FileNormalizerInterface
+     */
+    public function createCodeSnifferCompositeNormalizer(): FileNormalizerInterface
+    {
+        return new CodeSnifferCompositeNormalizer(
+            [
+                $this->createPhpCSFixerNormalizer(),
+                $this->createCodeSniffStyleFileNormalizer(),
+            ],
+            $this->createComposerLockReader(),
+            $this->getConfig(),
+            $this->createFilesystem(),
+        );
+    }
+
+    /**
+     * @return \SprykerSdk\Integrator\Builder\FileNormalizer\FileNormalizerInterface
+     */
+    public function createCodeSniffStyleFileNormalizer(): FileNormalizerInterface
+    {
+        return new CodeSniffStyleFileNormalizer($this->getConfig(), $this->createCodeSnifferCommandExecutor());
+    }
+
+    /**
+     * @return \SprykerSdk\Integrator\Builder\FileNormalizer\FileNormalizerInterface
+     */
+    public function createPhpCSFixerNormalizer(): FileNormalizerInterface
+    {
+        return new PhpCSFixerFileNormalizer($this->getConfig(), $this->createCodeSnifferCommandExecutor());
+    }
+
+    /**
+     * @return \SprykerSdk\Utils\Infrastructure\Service\ProcessRunnerServiceInterface
+     */
+    public function createProcessRunnerService(): ProcessRunnerServiceInterface
+    {
+        return new ProcessRunnerService();
+    }
+
+    /**
+     * @return \SprykerSdk\Integrator\Builder\FileNormalizer\CodeSnifferCommandExecutor
+     */
+    public function createCodeSnifferCommandExecutor(): CodeSnifferCommandExecutor
+    {
+        return new CodeSnifferCommandExecutor($this->createProcessRunnerService());
     }
 
     /**
@@ -417,6 +639,14 @@ class IntegratorFactory
     }
 
     /**
+     * @return \SprykerSdk\Integrator\Builder\FileStorage\FileStorageInterface
+     */
+    protected function createFileStorage(): FileStorageInterface
+    {
+        return (FileStorageFactory::getInstance())->createEmptyFilesStorage();
+    }
+
+    /**
      * @return \SprykerSdk\Integrator\Builder\ClassResolver\ClassResolverInterface
      */
     public function createClassResolver(): ClassResolverInterface
@@ -425,15 +655,30 @@ class IntegratorFactory
     }
 
     /**
+     * @return \SprykerSdk\Integrator\Builder\Resolver\PrefixedConstNameResolverInterface
+     */
+    protected function createPrefixedConstNameResolver(): PrefixedConstNameResolverInterface
+    {
+        return new PrefixedConstNameResolver($this->createClassConstantFinder(), $this->createClassLoader());
+    }
+
+    /**
      * @return \SprykerSdk\Integrator\Builder\ClassLoader\ClassLoaderInterface
      */
     public function createClassLoader(): ClassLoaderInterface
     {
-        $lexer = $this->createPhpParserLexer();
-
         return new ClassLoader(
-            $this->createPhpParserParser($lexer),
-            $lexer,
+            $this->createPhpParserParser(),
+        );
+    }
+
+    /**
+     * @return \SprykerSdk\Integrator\Builder\ClassLoader\FileLoaderInterface
+     */
+    public function createFileLoader(): FileLoaderInterface
+    {
+        return new FileLoader(
+            $this->createPhpParserParser(),
         );
     }
 
@@ -495,10 +740,12 @@ class IntegratorFactory
     public function createMethodCreator(): MethodCreatorInterface
     {
         return new MethodCreator(
+            $this->createClassNodeFinder(),
             $this->createMethodStatementsCreator(),
             $this->createMethodDocBlockCreator(),
             $this->createMethodReturnTypeCreator(),
             $this->createParserFactory(),
+            $this->createPrefixedConstNameResolver(),
         );
     }
 
@@ -523,7 +770,9 @@ class IntegratorFactory
      */
     public function createMethodStatementsCreator(): MethodStatementsCreatorInterface
     {
-        return new MethodStatementsCreator();
+        return new MethodStatementsCreator(
+            $this->createPrefixedConstNameResolver(),
+        );
     }
 
     /**
@@ -556,7 +805,8 @@ class IntegratorFactory
     public function createClassConstantModifier(): ClassConstantModifierInterface
     {
         return new ClassConstantModifier(
-            $this->createClassNodeFinder(),
+            new ParserFactory(),
+            $this->createClassConstantFinder(),
         );
     }
 
@@ -646,17 +896,11 @@ class IntegratorFactory
     }
 
     /**
-     * @param \PhpParser\Lexer|null $lexer
-     *
      * @return \PhpParser\Parser
      */
-    public function createPhpParserParser(?Lexer $lexer = null): Parser
+    public function createPhpParserParser(): Parser
     {
-        if (!$lexer) {
-            $lexer = $this->createPhpParserLexer();
-        }
-
-        return new Php7($lexer);
+        return (new ParserFactory())->createForHostVersion();
     }
 
     /**
@@ -665,28 +909,6 @@ class IntegratorFactory
     public function getPhpParserNodeTraverser(): NodeTraverser
     {
         return new NodeTraverser();
-    }
-
-    /**
-     * @return \PhpParser\Lexer
-     */
-    public function createPhpParserLexer(): Lexer
-    {
-        return new Emulative([
-            'usedAttributes' => [
-                'comments',
-                'startLine', 'endLine',
-                'startTokenPos', 'endTokenPos',
-            ],
-        ]);
-    }
-
-    /**
-     * @return \SprykerSdk\Integrator\ModuleFinder\ModuleFinderFacadeInterface
-     */
-    public function getModuleFinderFacade(): ModuleFinderFacadeInterface
-    {
-        return new ModuleFinderFacade();
     }
 
     /**
@@ -707,7 +929,10 @@ class IntegratorFactory
             $this->createUnwireGlueRelationshipManifestStrategy(),
             $this->createExecuteConsoleManifestStrategy(),
             $this->createWireNavigationManifestStrategy(),
+            $this->createUnwireNavigationManifestStrategy(),
             $this->createGlossaryManifestStrategy(),
+            $this->createWireTransferManifestStrategy(),
+            $this->createWireSchemaManifestStrategy(),
         ];
     }
 
@@ -747,6 +972,9 @@ class IntegratorFactory
         return new ReturnArrayWireClassInstanceModifierStrategy(
             $this->createReturnArrayModifierApplicableModifierStrategy(),
             $this->createPluginPositionResolver(),
+            $this->createNodeExpressionPartialParser(),
+            $this->createArgumentBuilder(),
+            $this->createClassLoader(),
         );
     }
 
@@ -759,6 +987,7 @@ class IntegratorFactory
             $this->createArgumentBuilder(),
             $this->createReturnCollectionApplicableModifierStrategy(),
             $this->createPluginPositionResolver(),
+            $this->createClassLoader(),
         );
     }
 
@@ -793,6 +1022,8 @@ class IntegratorFactory
     {
         return new ReturnClassWireClassInstanceModifierStrategy(
             $this->createCommonClassModifier(),
+            $this->createMethodCreator(),
+            $this->createClassNodeFinder(),
             $this->createReturnClassModifierApplicableModifierStrategy(),
         );
     }
@@ -804,6 +1035,7 @@ class IntegratorFactory
     {
         return new ReturnArrayUnwireClassInstanceModifierStrategy(
             $this->createReturnArrayModifierApplicableModifierStrategy(),
+            $this->createArgumentBuilder(),
         );
     }
 
@@ -893,7 +1125,17 @@ class IntegratorFactory
      */
     public function createArgumentBuilder(): ArgumentBuilderInterface
     {
-        return new ArgumentBuilder($this->createBuilderFactory());
+        return new ArgumentBuilder($this->createBuilderFactory(), $this->createNodeExpressionPartialParser());
+    }
+
+    /**
+     * @return \SprykerSdk\Integrator\Builder\PartialParser\ExpressionPartialParserInterface
+     */
+    public function createNodeExpressionPartialParser(): ExpressionPartialParserInterface
+    {
+        return new ExpressionPartialParser(
+            $this->createPhpParserParser(),
+        );
     }
 
     /**
@@ -902,5 +1144,95 @@ class IntegratorFactory
     protected function createPluginPositionResolver(): PluginPositionResolverInterface
     {
         return new PluginPositionResolver();
+    }
+
+    /**
+     * @return \SprykerSdk\Integrator\Filter\ManifestsFiltersExecutorInterface
+     */
+    protected function createManifestsFiltersExecutor(): ManifestsFiltersExecutorInterface
+    {
+        return new ManifestsFiltersExecutor([
+            new RatingBasedManifestsFilter(
+                $this->createConfigurationProvider(),
+                $this->createModuleRatingFetcher(),
+                $this->createManifestToModulesRatingRequestMapper(),
+            ),
+        ]);
+    }
+
+    /**
+     * @return \SprykerSdk\Integrator\Communication\ReleaseApp\ModuleRatingFetcherInterface
+     */
+    protected function createModuleRatingFetcher(): ModuleRatingFetcherInterface
+    {
+        return new ModuleRatingFetcher(new Client(), $this->createConfigurationProvider(), new ModuleRatingResponseMapper());
+    }
+
+    /**
+     * @return \SprykerSdk\Integrator\Configuration\ConfigurationProviderInterface
+     */
+    protected function createConfigurationProvider(): ConfigurationProviderInterface
+    {
+        return new ConfigurationProvider();
+    }
+
+    /**
+     * @return \SprykerSdk\Integrator\Filter\RatingBasedManifestFilter\ManifestToModulesRatingRequestMapper
+     */
+    protected function createManifestToModulesRatingRequestMapper(): ManifestToModulesRatingRequestMapper
+    {
+        return new ManifestToModulesRatingRequestMapper();
+    }
+
+    /**
+     * @return \Symfony\Component\Filesystem\Filesystem
+     */
+    protected function createFilesystem(): Filesystem
+    {
+        return new Filesystem();
+    }
+
+    /**
+     * @return \SprykerSdk\Integrator\Builder\Finder\ClassConstantFinderInterface
+     */
+    protected function createClassConstantFinder(): ClassConstantFinderInterface
+    {
+        return new ClassConstantFinder($this->createClassNodeFinder());
+    }
+
+    /**
+     * @return \SprykerSdk\Integrator\Builder\Extractor\ExpressionExtractorInterface
+     */
+    public function createExpressionsValueExtractor(): ExpressionExtractorInterface
+    {
+        return new ExpressionExtractor(
+            $this->createValueExtractorStrategyCollection(),
+        );
+    }
+
+    /**
+     * @return \SprykerSdk\Integrator\Builder\Extractor\ValueExtractor\ValueExtractorStrategyCollection
+     */
+    public function createValueExtractorStrategyCollection(): ValueExtractorStrategyCollection
+    {
+        return new ValueExtractorStrategyCollection();
+    }
+
+    /**
+     * @return \SprykerSdk\Integrator\Builder\ClassModifier\ConfigFile\ConfigFileModifierInterface
+     */
+    public function createConfigFileModifier(): ConfigFileModifierInterface
+    {
+        return new ConfigFileModifier(
+            $this->createNodeExpressionPartialParser(),
+        );
+    }
+
+    /**
+     * @return \SprykerSdk\Integrator\Builder\FileBuilderFacade
+     */
+    protected function createFileBuilderFacade(): FileBuilderFacade
+    {
+        return new FileBuilderFacade();
     }
 }

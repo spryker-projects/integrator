@@ -9,11 +9,31 @@ declare(strict_types=1);
 
 namespace SprykerSdk\Integrator\Composer;
 
-use SprykerSdk\Integrator\Common\UtilText\TextCaseHelper;
 use SprykerSdk\Integrator\IntegratorConfig;
+use SprykerSdk\Utils\Infrastructure\Helper\StrHelper;
 
 class ComposerLockReader implements ComposerLockReaderInterface
 {
+    /**
+     * @var string
+     */
+    protected const PREFIX_DEV_PACKAGE = 'dev-';
+
+    /**
+     * @var string
+     */
+    protected const PREFIX_ORGANIZATION = 'Spryker';
+
+    /**
+     * @var string
+     */
+    protected const PREFIX_FEATURE_ORGANIZATION = 'SprykerFeature';
+
+    /**
+     * @var array<string>
+     */
+    protected const GROUP_PACKAGES = ['packages', 'packages-dev'];
+
     /**
      * @var \SprykerSdk\Integrator\IntegratorConfig
      */
@@ -33,31 +53,75 @@ class ComposerLockReader implements ComposerLockReaderInterface
     public function getModuleVersions(): array
     {
         $composerLockData = $this->getProjectComposerLockData();
-        if (!isset($composerLockData['packages'])) {
-            return [];
-        }
-
         $packages = [];
 
-        /** @var array $packageData */
-        foreach ($composerLockData['packages'] as $packageData) {
-            if ($packageData['version'] === 'dev-master') {
+        foreach (static::GROUP_PACKAGES as $packagesKey) {
+            if (!isset($composerLockData[$packagesKey])) {
                 continue;
             }
-            [$org, $module] = explode('/', $packageData['name']);
-            $packageName = TextCaseHelper::dashToCamelCase($org) . '.' . TextCaseHelper::dashToCamelCase($module);
-            $packages[$packageName] = $packageData['version'];
-
-            if (strpos($packageData['version'], 'dev-') !== false) {
-                $versionFromExtra = $packageData['extra']['branch-alias']['dev-master'] ?? false;
-                if ($versionFromExtra) {
-                    $aliasedVersion = str_replace('x-dev', '0', $versionFromExtra);
-                    $packages[$packageName] = $aliasedVersion;
+            /** @var array $packageData */
+            foreach ($composerLockData[$packagesKey] as $packageData) {
+                if (strpos($packageData['version'], static::PREFIX_DEV_PACKAGE) === 0) {
+                    continue;
                 }
+                [$packageName, $aliasedVersion] = $this->getPackageVersion($packageData);
+                if (
+                    stripos($packageName, static::PREFIX_ORGANIZATION) === false ||
+                    stripos($packageName, static::PREFIX_FEATURE_ORGANIZATION) !== false
+                ) {
+                    continue;
+                }
+                $packages[$packageName] = $aliasedVersion;
             }
         }
 
         return $packages;
+    }
+
+    /**
+     * @param string $packageName
+     *
+     * @return array<string>|null
+     */
+    public function getPackageData(string $packageName): ?array
+    {
+        $composerLockData = $this->getProjectComposerLockData();
+
+        foreach (static::GROUP_PACKAGES as $packagesKey) {
+            if (!isset($composerLockData[$packagesKey])) {
+                continue;
+            }
+
+            foreach ($composerLockData[$packagesKey] as $packageData) {
+                if ($packageData['name'] === $packageName) {
+                    return $packageData;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param array<string, mixed> $packageData
+     *
+     * @return array<int, string>
+     */
+    protected function getPackageVersion(array $packageData): array
+    {
+        [$org, $module] = explode('/', $packageData['name']);
+        $packageName = sprintf('%s.%s', StrHelper::dashToCamelCase($org), StrHelper::dashToCamelCase($module));
+
+        if (strpos($packageData['version'], 'dev-') !== false) {
+            $versionFromExtra = $packageData['extra']['branch-alias']['dev-master'] ?? false;
+            if ($versionFromExtra) {
+                $aliasedVersion = str_replace('x-dev', '0', $versionFromExtra);
+
+                return [$packageName, $aliasedVersion];
+            }
+        }
+
+        return [$packageName, $packageData['version']];
     }
 
     /**

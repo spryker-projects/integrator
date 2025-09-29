@@ -21,9 +21,9 @@ interface ClassBuilderFacadeInterface
      * @param string $targetClassName
      * @param string $customOrganisation
      *
-     * @return \SprykerSdk\Integrator\Transfer\ClassInformationTransfer|null
+     * @return \SprykerSdk\Integrator\Transfer\ClassInformationTransfer
      */
-    public function resolveClass(string $targetClassName, string $customOrganisation = ''): ?ClassInformationTransfer;
+    public function resolveClass(string $targetClassName, string $customOrganisation = ''): ClassInformationTransfer;
 
     /**
      * Specification:
@@ -52,10 +52,16 @@ interface ClassBuilderFacadeInterface
      * @param \SprykerSdk\Integrator\Transfer\ClassInformationTransfer $classInformationTransfer
      * @param string $constantName
      * @param mixed $value
+     * @param bool $isLiteral
      *
      * @return \SprykerSdk\Integrator\Transfer\ClassInformationTransfer
      */
-    public function setConstant(ClassInformationTransfer $classInformationTransfer, string $constantName, $value): ClassInformationTransfer;
+    public function setConstant(
+        ClassInformationTransfer $classInformationTransfer,
+        string $constantName,
+        $value,
+        bool $isLiteral = false
+    ): ClassInformationTransfer;
 
     /**
      * Specification:
@@ -143,5 +149,35 @@ interface ClassBuilderFacadeInterface
         $value,
         bool $isLiteral,
         $previousValue
+    ): ClassInformationTransfer;
+
+    /**
+     * @param \SprykerSdk\Integrator\Transfer\ClassInformationTransfer $classInformationTransfer
+     * @param string $targetMethodName
+     * @param string $key
+     * @param string $classNameToAdd
+     *
+     * @return \SprykerSdk\Integrator\Transfer\ClassInformationTransfer
+     */
+    public function unwireGlueRelationship(
+        ClassInformationTransfer $classInformationTransfer,
+        string $targetMethodName,
+        string $key,
+        string $classNameToAdd
+    ): ClassInformationTransfer;
+
+    /**
+     * @param \SprykerSdk\Integrator\Transfer\ClassInformationTransfer $classInformationTransfer
+     * @param string $targetMethodName
+     * @param string $key
+     * @param string $classNameToAdd
+     *
+     * @return \SprykerSdk\Integrator\Transfer\ClassInformationTransfer
+     */
+    public function wireGlueRelationship(
+        ClassInformationTransfer $classInformationTransfer,
+        string $targetMethodName,
+        string $key,
+        string $classNameToAdd
     ): ClassInformationTransfer;
 }

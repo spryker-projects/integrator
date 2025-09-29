@@ -9,125 +9,123 @@ declare(strict_types=1);
 
 namespace SprykerSdk\Integrator\Executor;
 
+use Exception;
 use RuntimeException;
+use SprykerSdk\Integrator\Builder\FileNormalizer\FileNormalizersExecutorInterface;
 use SprykerSdk\Integrator\Dependency\Console\InputOutputInterface;
-use SprykerSdk\Integrator\IntegratorLock\IntegratorLockReaderInterface;
-use SprykerSdk\Integrator\IntegratorLock\IntegratorLockWriterInterface;
-use SprykerSdk\Integrator\Manifest\ManifestReaderInterface;
+use SprykerSdk\Integrator\IntegratorConfig;
 use SprykerSdk\Integrator\ManifestStrategy\ManifestStrategyInterface;
+use SprykerSdk\Integrator\Transfer\IntegratorCommandArgumentsTransfer;
 
 class ManifestExecutor implements ManifestExecutorInterface
 {
-    /**
-     * @var \SprykerSdk\Integrator\IntegratorLock\IntegratorLockReaderInterface
-     */
-    protected $integratorLockReader;
-
-    /**
-     * @var \SprykerSdk\Integrator\Manifest\ManifestReaderInterface
-     */
-    protected $manifestReader;
-
     /**
      * @var array<\SprykerSdk\Integrator\ManifestStrategy\ManifestStrategyInterface>
      */
     protected $manifestExecutors;
 
     /**
-     * @var \SprykerSdk\Integrator\IntegratorLock\IntegratorLockWriterInterface
+     * @var \SprykerSdk\Integrator\Builder\FileNormalizer\FileNormalizersExecutorInterface
      */
-    protected $integratorLockWriter;
+    protected $fileNormalizersExecutor;
 
     /**
-     * @param \SprykerSdk\Integrator\IntegratorLock\IntegratorLockReaderInterface $integratorLockReader
-     * @param \SprykerSdk\Integrator\Manifest\ManifestReaderInterface $manifestReader
-     * @param \SprykerSdk\Integrator\IntegratorLock\IntegratorLockWriterInterface $integratorLockWriter
+     * @param \SprykerSdk\Integrator\Builder\FileNormalizer\FileNormalizersExecutorInterface $fileNormalizersExecutor
      * @param array<\SprykerSdk\Integrator\ManifestStrategy\ManifestStrategyInterface> $manifestExecutors
      */
     public function __construct(
-        IntegratorLockReaderInterface $integratorLockReader,
-        ManifestReaderInterface $manifestReader,
-        IntegratorLockWriterInterface $integratorLockWriter,
+        FileNormalizersExecutorInterface $fileNormalizersExecutor,
         array $manifestExecutors
     ) {
-        $this->integratorLockReader = $integratorLockReader;
-        $this->manifestReader = $manifestReader;
         $this->manifestExecutors = $manifestExecutors;
-        $this->integratorLockWriter = $integratorLockWriter;
+        $this->fileNormalizersExecutor = $fileNormalizersExecutor;
     }
 
     /**
-     * @param array<\SprykerSdk\Integrator\Transfer\ModuleTransfer> $moduleTransfers
+     * @param array<string, string> $lockedModules
+     * @param array<string, array<string, array<string, mixed>>> $unappliedManifests
      * @param \SprykerSdk\Integrator\Dependency\Console\InputOutputInterface $inputOutput
-     * @param bool $isDry
+     * @param \SprykerSdk\Integrator\Transfer\IntegratorCommandArgumentsTransfer $commandArgumentsTransfer
      *
-     * @return int
+     * @return array<string, string>
      */
-    public function runModuleManifestExecution(array $moduleTransfers, InputOutputInterface $inputOutput, bool $isDry): int
-    {
-        $this->assertModuleData($moduleTransfers);
-
-        $manifests = $this->manifestReader->readManifests($moduleTransfers);
-
-        $lockedModules = $this->integratorLockReader->getLockFileData();
-
-        $unappliedManifests = $this->findUnappliedManifests($manifests, $lockedModules);
-
+    public function applyManifestList(
+        array $lockedModules,
+        array $unappliedManifests,
+        InputOutputInterface $inputOutput,
+        IntegratorCommandArgumentsTransfer $commandArgumentsTransfer
+    ): array {
         if (!$unappliedManifests) {
-            return 0;
+            return $lockedModules;
         }
 
         if (!$inputOutput->confirm('There are unapplied manifests found for your modules. Do you want to apply them?')) {
-            return 0;
+            return $lockedModules;
         }
+
+        $isDry = $commandArgumentsTransfer->getIsDryOrFail();
 
         foreach ($unappliedManifests as $moduleName => $moduleManifests) {
             foreach ($moduleManifests as $manifestType => $unappliedManifestByType) {
-                try {
-                    $manifestExecutor = $this->resolveExecutor($manifestType);
-                } catch (RuntimeException $runtimeException) {
-                    continue;
-                }
-
-                foreach ($unappliedManifestByType as $manifestHash => $unappliedManifest) {
-                    if ($manifestExecutor->apply($unappliedManifest, $moduleName, $inputOutput, $isDry)) {
-                        $lockedModules[$moduleName][$manifestType][$manifestHash] = $unappliedManifest;
-                    }
-                }
+                $lockedModules = $this->applyManifestsByType($lockedModules, $unappliedManifestByType, $manifestType, $moduleName, $inputOutput, $isDry);
             }
         }
 
-        if ($isDry) {
-            return 0;
-        }
+        $this->fileNormalizersExecutor->execute($inputOutput, $isDry);
 
-        return $this->integratorLockWriter->storeLock($lockedModules);
+        return $lockedModules;
     }
 
     /**
-     * @param array<string, array<string, array<string>>> $manifests
-     * @param array<string, array<string, array<string>>> $lockedModules
+     * @param array<string, string> $lockedModules
+     * @param array $unappliedManifestByType
+     * @param string $manifestType
+     * @param string $moduleName
+     * @param \SprykerSdk\Integrator\Dependency\Console\InputOutputInterface $inputOutput
+     * @param bool $isDry
      *
-     * @return array<string, array<string, array<string, array<string>>>>
+     * @return array<string, string>
      */
-    protected function findUnappliedManifests(array $manifests, array $lockedModules): array
-    {
-        $unappliedManifests = [];
-        foreach ($manifests as $moduleName => $manifestList) {
-            foreach ($manifestList as $manifestType => $moduleManifests) {
-                /** @var array<string> $moduleManifest */
-                foreach ($moduleManifests as $moduleManifest) {
-                    $manifestHash = sha1(json_encode($moduleManifest) . $manifestType . $moduleName);
-                    if (isset($lockedModules[$moduleName][$manifestType][$manifestHash])) {
-                        continue;
-                    }
+    protected function applyManifestsByType(
+        array $lockedModules,
+        array $unappliedManifestByType,
+        string $manifestType,
+        string $moduleName,
+        InputOutputInterface $inputOutput,
+        bool $isDry
+    ): array {
+        try {
+            $manifestExecutor = $this->resolveExecutor($manifestType);
+        } catch (RuntimeException $runtimeException) {
+            $inputOutput->warning($runtimeException->getMessage());
 
-                    $unappliedManifests[$moduleName][$manifestType][$manifestHash] = $moduleManifest;
-                }
+            return $lockedModules;
+        }
+
+        foreach ($unappliedManifestByType as $unappliedManifest) {
+            if (
+                isset($unappliedManifest[IntegratorConfig::MODULE_VERSION_KEY]) &&
+                (
+                    !isset($lockedModules[$moduleName]) ||
+                    version_compare($unappliedManifest[IntegratorConfig::MODULE_VERSION_KEY], $lockedModules[$moduleName], '>')
+                )
+            ) {
+                    $lockedModules[$moduleName] = $unappliedManifest[IntegratorConfig::MODULE_VERSION_KEY];
+            }
+            try {
+                $manifestExecutor->apply($unappliedManifest, $moduleName, $inputOutput, $isDry);
+            } catch (Exception $exception) {
+                $inputOutput->warning(sprintf(
+                    'Manifest for %s was skipped. %s',
+                    empty($unappliedManifest[IntegratorConfig::MODULE_KEY]) || empty($unappliedManifest[IntegratorConfig::MODULE_VERSION_KEY]) ?
+                    $moduleName :
+                    $unappliedManifest[IntegratorConfig::MODULE_KEY] . ':' . $unappliedManifest[IntegratorConfig::MODULE_VERSION_KEY],
+                    $exception->getMessage(),
+                ));
             }
         }
 
-        return $unappliedManifests;
+        return $lockedModules;
     }
 
     /**
@@ -146,22 +144,5 @@ class ManifestExecutor implements ManifestExecutorInterface
         }
 
         throw new RuntimeException("Executor $manifestType not found");
-    }
-
-    /**
-     * @param array<\SprykerSdk\Integrator\Transfer\ModuleTransfer> $moduleTransfers
-     *
-     * @return void
-     */
-    protected function assertModuleData(array $moduleTransfers): void
-    {
-        foreach ($moduleTransfers as $moduleTransfer) {
-            $moduleTransfer->requireName()
-                ->requireNameDashed()
-                ->requireOrganization();
-            $moduleTransfer->getOrganizationOrFail()
-                ->requireNameDashed()
-                ->requireName();
-        }
     }
 }

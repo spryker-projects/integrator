@@ -9,45 +9,59 @@ declare(strict_types=1);
 
 namespace SprykerSdk\Integrator\Console;
 
-use SprykerSdk\Integrator\Dependency\Console\SymfonyConsoleInputOutputAdapter;
-use SprykerSdk\Integrator\IntegratorFacadeAwareTrait;
-use SprykerSdk\Integrator\IntegratorFactoryAwareTrait;
-use SprykerSdk\Integrator\Transfer\ModuleFilterTransfer;
+use SprykerSdk\Integrator\Transfer\IntegratorCommandArgumentsTransfer;
 use SprykerSdk\Integrator\Transfer\ModuleTransfer;
-use SprykerSdk\Integrator\Transfer\OrganizationTransfer;
-use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputArgument;
 use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
-use Symfony\Component\Console\Style\SymfonyStyle;
 
-class ModuleInstallerConsole extends Command
+class ModuleInstallerConsole extends AbstractInstallerConsole
 {
-    use IntegratorFactoryAwareTrait;
-    use IntegratorFacadeAwareTrait;
+    /**
+     * @var string
+     */
+    public const COMMAND_NAME = 'module:manifest:run';
 
     /**
      * @var string
      */
-    protected const ARGUMENT_MODULE_NAMES = 'module-names';
+    public const ARGUMENT_MODULES = 'modules';
 
     /**
      * @var string
      */
-    protected const FLAG_DRY = 'dry';
+    public const OPTION_SOURCE = 'source';
+
+    /**
+     * @var string
+     */
+    protected const ARGUMENT_MODULES_DESCRIPTION = 'Name of modules with versions (<module><:?version>) which should be built, separated by `,`.';
+
+    /**
+     * @var string
+     */
+    protected const OPTION_SOURCE_DESCRIPTION = 'Source branch of the manifests to be applied';
 
     /**
      * @return void
      */
     protected function configure(): void
     {
-        $this->setName('integrator:manifest:run')
+        parent::configure();
+
+        $this->setName(static::COMMAND_NAME)
             ->setDescription('')
-            ->addOption(static::FLAG_DRY)
             ->addArgument(
-                static::ARGUMENT_MODULE_NAMES,
+                static::ARGUMENT_MODULES,
                 InputArgument::OPTIONAL,
-                'Name of modules which should be build, separated by `,`',
+                static::ARGUMENT_MODULES_DESCRIPTION,
+            )
+            ->addOption(
+                static::OPTION_SOURCE,
+                null,
+                InputOption::VALUE_OPTIONAL,
+                static::OPTION_SOURCE_DESCRIPTION,
             );
     }
 
@@ -59,12 +73,9 @@ class ModuleInstallerConsole extends Command
      */
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
-        $io = new SymfonyStyle($input, $output);
-
-        $moduleList = $this->getModuleList($input);
-        $isDry = $this->getDryOptionValue($input);
-
-        $this->getFacade()->runInstallation($moduleList, new SymfonyConsoleInputOutputAdapter($io), $isDry);
+        $commandArgumentsTransfer = $this->buildCommandArgumentsTransfer($input);
+        $io = $this->createInputOutputAdapter($input, $output, $commandArgumentsTransfer->getFormat());
+        $this->getFacade()->runModuleManifestInstallation($io, $commandArgumentsTransfer);
 
         return 0;
     }
@@ -72,89 +83,36 @@ class ModuleInstallerConsole extends Command
     /**
      * @param \Symfony\Component\Console\Input\InputInterface $input
      *
-     * @return array<\SprykerSdk\Integrator\Transfer\ModuleTransfer>
+     * @return \SprykerSdk\Integrator\Transfer\IntegratorCommandArgumentsTransfer
      */
-    protected function getModuleList(InputInterface $input): array
+    protected function buildCommandArgumentsTransfer(InputInterface $input): IntegratorCommandArgumentsTransfer
     {
-        $moduleNames = (string)$input->getArgument(static::ARGUMENT_MODULE_NAMES);
+        $commandArgumentsTransfer = parent::buildCommandArgumentsTransfer($input);
 
-        return $this->getFactory()->getModuleFinderFacade()->getModules($this->buildModuleFilterTransfer($moduleNames));
-    }
+        $moduleArguments = (string)$input->getArgument(static::ARGUMENT_MODULES);
 
-    /**
-     * @param \Symfony\Component\Console\Input\InputInterface $input
-     *
-     * @return bool
-     */
-    protected function getDryOptionValue(InputInterface $input): bool
-    {
-        return (bool)$input->getOption(static::FLAG_DRY);
-    }
+        if ($moduleArguments) {
+            $moduleArguments = array_map('trim', explode(',', $moduleArguments));
+            foreach ($moduleArguments as $moduleArgument) {
+                $moduleParts = explode(':', $moduleArgument);
+                $version = $moduleParts[1] ?? null;
 
-    /**
-     * @param string $moduleArgument
-     *
-     * @return \SprykerSdk\Integrator\Transfer\ModuleFilterTransfer|null
-     */
-    protected function buildModuleFilterTransfer(string $moduleArgument): ?ModuleFilterTransfer
-    {
-        $moduleFilterTransfer = new ModuleFilterTransfer();
+                [$organization, $module] = explode('.', $moduleParts[0]);
 
-        if (!$moduleArgument) {
-            return $moduleFilterTransfer;
-        }
-
-        if (!preg_match('/[a-zA-Z]+\.[a-zA-z]+/', $moduleArgument)) {
-            $moduleName = $moduleArgument;
-            $version = null;
-
-            if (strpos($moduleArgument, ':') !== false) {
-                [$moduleName, $version] = explode(':', $moduleArgument);
+                $commandArgumentsTransfer->addModule(
+                    (new ModuleTransfer())
+                        ->setModule($module)
+                        ->setOrganization($organization)
+                        ->setVersion($version),
+                );
             }
-
-            $moduleTransfer = new ModuleTransfer();
-            $moduleTransfer->setName($moduleName)
-                ->setVersion($version);
-
-            $moduleFilterTransfer->setModule($moduleTransfer);
-
-            return $moduleFilterTransfer;
         }
 
-        $this->addModuleFilterDetails($moduleArgument, $moduleFilterTransfer);
-
-        return $moduleFilterTransfer;
-    }
-
-    /**
-     * @param string $moduleArgument
-     * @param \SprykerSdk\Integrator\Transfer\ModuleFilterTransfer $moduleFilterTransfer
-     *
-     * @return \SprykerSdk\Integrator\Transfer\ModuleFilterTransfer
-     */
-    protected function addModuleFilterDetails(string $moduleArgument, ModuleFilterTransfer $moduleFilterTransfer): ModuleFilterTransfer
-    {
-        $version = null;
-
-        if (strpos($moduleArgument, ':') !== false) {
-            [$moduleArgument, $version] = explode(':', $moduleArgument);
+        $source = $input->getOption(static::OPTION_SOURCE);
+        if ($source !== null) {
+            $commandArgumentsTransfer->setSource($source);
         }
 
-        [$organization, $module] = explode('.', $moduleArgument);
-
-        if ($module !== '*' && $module !== 'all') {
-            $moduleTransfer = new ModuleTransfer();
-            $moduleTransfer->setName($module)
-                ->setVersion($version);
-
-            $moduleFilterTransfer->setModule($moduleTransfer);
-        }
-
-        $organizationTransfer = new OrganizationTransfer();
-        $organizationTransfer->setName($organization);
-
-        $moduleFilterTransfer->setOrganization($organizationTransfer);
-
-        return $moduleFilterTransfer;
+        return $commandArgumentsTransfer;
     }
 }

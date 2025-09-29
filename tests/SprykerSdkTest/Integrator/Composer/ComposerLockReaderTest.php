@@ -18,26 +18,26 @@ class ComposerLockReaderTest extends BaseTestCase
     /**
      * @var string
      */
-    private const DEFAULT_PACKAGE_NAME = 'Nikic.PhpParser';
+    private const DEFAULT_PACKAGE_NAME = 'Spryker.AwsCrtPhp';
 
     /**
      * @return void
      */
     public function testGetModuleVersions(): void
     {
-        $composerLockReader = $this->createComposerLockReadr();
+        $composerLockReader = $this->createComposerLockReader();
 
-        $this->assertTrue(count($composerLockReader->getModuleVersions()) > 0);
+        $this->assertCount(4, $composerLockReader->getModuleVersions());
         $this->assertArrayHasKey(static::DEFAULT_PACKAGE_NAME, $composerLockReader->getModuleVersions());
     }
 
     /**
      * @return \SprykerSdk\Integrator\Composer\ComposerLockReader
      */
-    private function createComposerLockReadr(): ComposerLockReader
+    private function createComposerLockReader(): ComposerLockReader
     {
         $integratorConfigMock = $this->createMock(IntegratorConfig::class);
-        $integratorConfigMock->method('getComposerLockFilePath')->willReturn('./composer.lock');
+        $integratorConfigMock->method('getComposerLockFilePath')->willReturn('./tests/_data/composer/composer.lock');
 
         return new ComposerLockReader($integratorConfigMock);
     }

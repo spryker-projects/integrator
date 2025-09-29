@@ -10,6 +10,7 @@ declare(strict_types=1);
 namespace SprykerSdk\Integrator\ManifestStrategy;
 
 use SprykerSdk\Integrator\Dependency\Console\InputOutputInterface;
+use SprykerSdk\Integrator\Exception\ManifestApplyingException;
 use SprykerSdk\Integrator\IntegratorConfig;
 
 class ConfigureModuleManifestStrategy extends AbstractManifestStrategy
@@ -28,6 +29,8 @@ class ConfigureModuleManifestStrategy extends AbstractManifestStrategy
      * @param \SprykerSdk\Integrator\Dependency\Console\InputOutputInterface $inputOutput
      * @param bool $isDry
      *
+     * @throws \SprykerSdk\Integrator\Exception\ManifestApplyingException
+     *
      * @return bool
      */
     public function apply(array $manifest, string $moduleName, InputOutputInterface $inputOutput, bool $isDry): bool
@@ -40,19 +43,16 @@ class ConfigureModuleManifestStrategy extends AbstractManifestStrategy
         $defaultValue = $manifest[IntegratorConfig::MANIFEST_KEY_DEFAULT_VALUE] ?? null;
         $isLiteral = false;
         if ($this->isLiteralManifestValue($value)) {
-            $value = $value[IntegratorConfig::MANIFEST_KEY_VALUE];
-            $isLiteral = $value[IntegratorConfig::MANIFEST_KEY_IS_LITERAL] ?? false;
+            $valueDefinition = $value;
+            $value = $valueDefinition[IntegratorConfig::MANIFEST_KEY_VALUE];
+            $isLiteral = $valueDefinition[IntegratorConfig::MANIFEST_KEY_IS_LITERAL] ?? false;
         }
 
         $applied = false;
         foreach ($this->config->getProjectNamespaces() as $namespace) {
             $classInformationTransfer = $this->createClassBuilderFacade()->resolveClass($targetClassName, $namespace);
 
-            if (!$classInformationTransfer) {
-                continue;
-            }
-
-            if (!is_bool($value) && !$value) {
+            if ($this->isEmptyValue($value)) {
                 $value = $this->askValue(
                     'Provide value for ' . $classInformationTransfer->getClassName() . "::$targetPointName() configuration.",
                     $choices,
@@ -61,19 +61,17 @@ class ConfigureModuleManifestStrategy extends AbstractManifestStrategy
                 );
             }
 
-            if (!is_bool($value) && !$value) {
-                $inputOutput->writeln(sprintf(
-                    'Value for %s::%s() configuration is not provided. Ignoring manifest.',
+            if ($this->isEmptyValue($value)) {
+                throw new ManifestApplyingException(sprintf(
+                    'Value for `%s::%s()` configuration is not provided.',
                     $classInformationTransfer->getClassName(),
                     $targetPointName,
-                ), InputOutputInterface::DEBUG);
-
-                return false;
+                ));
             }
 
             if ($this->isConstant($targetPointName)) {
                 $classInformationTransfer = $this->createClassBuilderFacade()
-                    ->setConstant($classInformationTransfer, $targetPointName, $value);
+                    ->setConstant($classInformationTransfer, $targetPointName, $value, $isLiteral);
             } else {
                 $classInformationTransfer = $this->createClassBuilderFacade()->createClassMethod(
                     $classInformationTransfer,
@@ -122,5 +120,15 @@ class ConfigureModuleManifestStrategy extends AbstractManifestStrategy
     protected function isConstant(string $targetPointName): bool
     {
         return (bool)preg_match('/^[A-Z\_]+$/', $targetPointName);
+    }
+
+    /**
+     * @param mixed $value
+     *
+     * @return bool
+     */
+    protected function isEmptyValue($value): bool
+    {
+        return !is_bool($value) && !is_array($value) && !$value;
     }
 }

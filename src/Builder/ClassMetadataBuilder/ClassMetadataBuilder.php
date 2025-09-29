@@ -11,6 +11,7 @@ namespace SprykerSdk\Integrator\Builder\ClassMetadataBuilder;
 
 use ArrayObject;
 use SprykerSdk\Integrator\IntegratorConfig;
+use SprykerSdk\Integrator\Transfer\CallMetadataTransfer;
 use SprykerSdk\Integrator\Transfer\ClassArgumentMetadataTransfer;
 use SprykerSdk\Integrator\Transfer\ClassMetadataTransfer;
 
@@ -34,6 +35,7 @@ class ClassMetadataBuilder implements ClassMetadataBuilderInterface
         $this->addIndex($manifest, $transfer);
         $this->addPositions($manifest, $transfer);
         $this->addSourceAndTarget($manifest, $transfer);
+        $this->addCall($manifest, $transfer);
 
         return $transfer;
     }
@@ -108,9 +110,21 @@ class ClassMetadataBuilder implements ClassMetadataBuilderInterface
      */
     protected function createClassArgumentMetadataTransfer(array $argumentData): ClassArgumentMetadataTransfer
     {
+        /** @var array|string $value */
+        $value = $argumentData['source'] ?? $argumentData['value'];
+
+        if (is_array($value)) {
+            foreach ($value as $key => $val) {
+                $value[$key] = (string)json_encode($val);
+            }
+        } else {
+            $value = (string)json_encode($value);
+        }
+
         return (new ClassArgumentMetadataTransfer())
-            ->setValue($argumentData['value'])
-            ->setIsLiteral((bool)$argumentData['is_literal']);
+            ->setValue($value)
+            ->setIsLiteral(!empty($argumentData['is_literal']) ? true : false)
+            ->setIsSource(isset($argumentData['source']) ? true : false);
     }
 
     /**
@@ -184,6 +198,41 @@ class ClassMetadataBuilder implements ClassMetadataBuilderInterface
         }
 
         return $positions;
+    }
+
+    /**
+     * @param array<mixed> $manifest
+     * @param \SprykerSdk\Integrator\Transfer\ClassMetadataTransfer $transfer
+     *
+     * @return \SprykerSdk\Integrator\Transfer\ClassMetadataTransfer
+     */
+    protected function addCall(array $manifest, ClassMetadataTransfer $transfer): ClassMetadataTransfer
+    {
+        if (!isset($manifest[IntegratorConfig::MANIFEST_KEY_CALL][IntegratorConfig::MANIFEST_KEY_TARGET])) {
+            return $transfer;
+        }
+
+        $callMetadata = new CallMetadataTransfer();
+        $callMetadata->setTarget($manifest[IntegratorConfig::MANIFEST_KEY_CALL][IntegratorConfig::MANIFEST_KEY_TARGET]);
+
+        if (isset($manifest[IntegratorConfig::MANIFEST_KEY_CALL][IntegratorConfig::MANIFEST_KEY_POSITION_BEFORE])) {
+            $before = $manifest[IntegratorConfig::MANIFEST_KEY_CALL][IntegratorConfig::MANIFEST_KEY_POSITION_BEFORE];
+            $callMetadata->setBefore($before);
+        }
+
+        if (isset($manifest[IntegratorConfig::MANIFEST_KEY_CALL][IntegratorConfig::MANIFEST_KEY_POSITION_AFTER])) {
+            $after = $manifest[IntegratorConfig::MANIFEST_KEY_CALL][IntegratorConfig::MANIFEST_KEY_POSITION_AFTER];
+            $callMetadata->setAfter($after);
+        }
+
+        if (isset($manifest[IntegratorConfig::MANIFEST_KEY_CALL][IntegratorConfig::MANIFEST_KEY_INDEX])) {
+            $index = $manifest[IntegratorConfig::MANIFEST_KEY_CALL][IntegratorConfig::MANIFEST_KEY_INDEX];
+            $callMetadata->setIndex($index);
+        }
+
+        $transfer->setCall($callMetadata);
+
+        return $transfer;
     }
 
     /**

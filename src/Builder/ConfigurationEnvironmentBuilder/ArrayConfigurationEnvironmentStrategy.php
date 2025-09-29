@@ -80,7 +80,30 @@ class ArrayConfigurationEnvironmentStrategy implements ConfigurationEnvironmentS
      */
     protected function isComplicatedExpression(string $expression): bool
     {
-        return (bool)preg_match('/[\(\)\?]/', $expression);
+        return $this->hasComparison($expression) || $this->isClassIdentifier($expression);
+    }
+
+    /**
+     * @param string $expression
+     *
+     * @return bool
+     */
+    protected function hasComparison(string $expression): bool
+    {
+        return (bool)preg_match('/if\(.+\)\{|\?.+:/', $expression);
+    }
+
+    /**
+     * @param string $expression
+     *
+     * @return bool
+     */
+    protected function isClassIdentifier(string $expression): bool
+    {
+        $containsBackslash = strpos($expression, '\\') !== false;
+        $containsDoubleColon = strpos($expression, '::') !== false;
+
+        return $containsBackslash && $containsDoubleColon;
     }
 
     /**
@@ -94,13 +117,13 @@ class ArrayConfigurationEnvironmentStrategy implements ConfigurationEnvironmentS
     }
 
     /**
-     * @param string $expression
+     * @param string|float|int|bool $expression
      *
-     * @return string
+     * @return string|float|int|bool
      */
-    protected function getFormattedValueExpression(string $expression): string
+    protected function getFormattedValueExpression($expression)
     {
-        if ($this->isComplicatedExpression($expression) || $this->isLiteral($expression)) {
+        if (!is_string($expression) || $this->isComplicatedExpression($expression) || $this->isLiteral($expression)) {
             return $expression;
         }
 

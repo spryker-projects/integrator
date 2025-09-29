@@ -20,6 +20,7 @@ use PhpParser\Node\Stmt\Return_;
 use PhpParser\NodeFinder;
 use PhpParser\NodeTraverser;
 use SprykerSdk\Integrator\Builder\Checker\ClassMethodCheckerInterface;
+use SprykerSdk\Integrator\Builder\Comparer\NodeComparerFactory;
 use SprykerSdk\Integrator\Builder\Creator\MethodCreatorInterface;
 use SprykerSdk\Integrator\Builder\Creator\MethodStatementsCreatorInterface;
 use SprykerSdk\Integrator\Builder\Finder\ClassNodeFinderInterface;
@@ -110,7 +111,7 @@ class CommonClassModifier implements CommonClassModifierInterface
 
         $nodeTraverser = new NodeTraverser();
         $nodeTraverser->addVisitor(new AddMethodVisitor($methodSyntaxTree));
-        $classInformationTransfer->setClassTokenTree($nodeTraverser->traverse($classInformationTransfer->getClassTokenTree()));
+        $classInformationTransfer->setTokenTree($nodeTraverser->traverse($classInformationTransfer->getTokenTree()));
 
         return $classInformationTransfer;
     }
@@ -155,7 +156,7 @@ class CommonClassModifier implements CommonClassModifierInterface
         $nodeTraverser = new NodeTraverser();
         $nodeTraverser->addVisitor(new ReplaceNodePropertiesByNameVisitor($targetMethodName, $methodNodeProperties));
         $classInformationTransfer
-            ->setClassTokenTree($nodeTraverser->traverse($classInformationTransfer->getClassTokenTree()));
+            ->setTokenTree($nodeTraverser->traverse($classInformationTransfer->getTokenTree()));
 
         return $classInformationTransfer;
     }
@@ -171,7 +172,7 @@ class CommonClassModifier implements CommonClassModifierInterface
         $nodeTraverser = new NodeTraverser();
         $nodeTraverser->addVisitor(new RemoveMethodVisitor($methodNameToRemove));
         $classInformationTransfer
-            ->setClassTokenTree($nodeTraverser->traverse($classInformationTransfer->getClassTokenTree()));
+            ->setTokenTree($nodeTraverser->traverse($classInformationTransfer->getTokenTree()));
 
         return $classInformationTransfer;
     }
@@ -208,7 +209,7 @@ class CommonClassModifier implements CommonClassModifierInterface
         if (!$this->classMethodChecker->isMethodNodeSameAsValue($methodNode, $previousValue)) {
             return $classInformationTransfer;
         }
-        $methodBody = $this->methodCreator->createMethodBody($classInformationTransfer, $value);
+        $methodBody = $this->methodCreator->createMethodBody($classInformationTransfer, $value, $isLiteral);
 
         $methodNodeProperties = [ReplaceNodePropertiesByNameVisitor::STMTS => $methodBody];
 
@@ -229,10 +230,11 @@ class CommonClassModifier implements CommonClassModifierInterface
     ): ClassInformationTransfer {
         $arrayItems = $this->methodStatementsCreator->createMethodStatementsFromValue($classInformationTransfer, $value);
         $nodeTraverser = new NodeTraverser();
-        $nodeTraverser->addVisitor(new AddStatementToStatementListVisitor($methodName, $arrayItems));
+        $nodeComparer = (new NodeComparerFactory())->createNodeComparer();
+        $nodeTraverser->addVisitor(new AddStatementToStatementListVisitor($methodName, $arrayItems, $nodeComparer));
 
         return $classInformationTransfer
-                ->setClassTokenTree($nodeTraverser->traverse($classInformationTransfer->getClassTokenTree()));
+                ->setTokenTree($nodeTraverser->traverse($classInformationTransfer->getTokenTree()));
     }
 
     /**

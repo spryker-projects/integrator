@@ -9,8 +9,17 @@ declare(strict_types=1);
 
 namespace SprykerSdk\Integrator;
 
+use PhpParser\ParserFactory;
+use RuntimeException;
+use SprykerSdk\Integrator\ConfigReader\ConfigReader;
+
 class IntegratorConfig
 {
+    /**
+     * @var string
+     */
+    public const INTEGRATOR_LOCK = 'integrator.lock';
+
     /**
      * @var string
      */
@@ -94,12 +103,47 @@ class IntegratorConfig
     /**
      * @var string
      */
-    public const CORE_NAMESPACES = 'CORE_NAMESPACES';
+    public const MANIFEST_KEY_CALL = 'call';
 
     /**
      * @var string
      */
-    public const PROJECT_NAMESPACES = 'PROJECT_NAMESPACES';
+    public const CORE_NAMESPACES_CONFIG_KEY = 'KernelConstants::CORE_NAMESPACES';
+
+    /**
+     * @var string
+     */
+    public const PROJECT_NAMESPACES_CONFIG_KEY = 'KernelConstants::PROJECT_NAMESPACES';
+
+    /**
+     * @var string
+     */
+    public const MODULE_KEY = 'module';
+
+    /**
+     * @var string
+     */
+    public const MODULE_VERSION_KEY = 'module-version';
+
+    /**
+     * @var string
+     */
+    public const INTEGRATOR_FILE_BUCKET_NAME = 'INTEGRATOR_FILE_BUCKET_NAME';
+
+    /**
+     * @var string
+     */
+    public const INTEGRATOR_FILE_BUCKET_CREDENTIALS_KEY = 'INTEGRATOR_FILE_BUCKET_CREDENTIALS_KEY';
+
+    /**
+     * @var string
+     */
+    public const INTEGRATOR_FILE_BUCKET_CREDENTIALS_SECRET = 'INTEGRATOR_FILE_BUCKET_CREDENTIALS_SECRET';
+
+    /**
+     * @var string
+     */
+    public const INTEGRATOR_FILE_BUCKET_REGION = 'INTEGRATOR_FILE_BUCKET_REGION';
 
     /**
      * @var string
@@ -122,29 +166,28 @@ class IntegratorConfig
     protected const PATH_GLOSSARY = 'data/import/common/common/glossary.csv';
 
     /**
+     * @var string
+     */
+    protected const PHPCS_XML_FILE_NAME = 'phpcs.xml';
+
+    /**
      * @var array<string, mixed>|null
      */
     protected $config;
-
-    /**
-     * @var array<string>
-     */
-    protected $organizationPathFragments = [
-        'spryker',
-        'spryker-shop',
-        'spryker-eco',
-        'spryker-sdk',
-        'spryker-demo',
-        'spryker-merchant-portal',
-    ];
 
     /**
      * @var static|null
      */
     protected static $instance;
 
+    /**
+     * @var \SprykerSdk\Integrator\ConfigReader\ConfigReaderInterface
+     */
+    protected $configReader;
+
     final protected function __construct()
     {
+        $this->configReader = new ConfigReader(new ParserFactory());
     }
 
     /**
@@ -154,7 +197,10 @@ class IntegratorConfig
      */
     public static function getInstance()
     {
-        if (static::$instance === null) {
+        if (
+            static::$instance === null ||
+            (defined('TEST_INTEGRATOR_MODE') && TEST_INTEGRATOR_MODE === 'true')
+        ) {
             static::$instance = new static();
             static::$instance->loadConfig();
         }
@@ -171,48 +217,53 @@ class IntegratorConfig
             return;
         }
 
-        $this->config = array_merge($this->loadSharedConfig(), $this->loadIntegratorConfig());
+        $this->config = array_merge(
+            $this->readConfigFile($this->getSharedConfigPath()),
+            $this->readConfigFile($this->getDefaultConfigPath()),
+        );
     }
 
     /**
-     * @return void
+     * @param string $fileName
+     *
+     * @return array<string, mixed>
      */
-    protected function prepareSharedConfigDependencies(): void
+    protected function readConfigFile(string $fileName): array
     {
-        defined('APPLICATION_STORE') || define('APPLICATION_STORE', 'DE');
-    }
-
-    /**
-     * @return array
-     */
-    protected function loadSharedConfig(): array
-    {
-        $this->prepareSharedConfigDependencies();
-
-        $fileName = $this->getSharedConfigPath();
         if (!file_exists($fileName)) {
             return [];
         }
 
-        include $fileName;
-
-        return ${$this->getConfigVariableName()};
+        return $this->readConfig($fileName, $this->getConfigKeys());
     }
 
     /**
+     * @param string $configPath
+     * @param array $configKeys
+     *
+     * @throws \RuntimeException
+     *
      * @return array
      */
-    protected function loadIntegratorConfig(): array
+    protected function readConfig(string $configPath, array $configKeys): array
     {
-        $fileName = $this->getDefaultConfigPath();
+        $configValues = $this->configReader->read($configPath, $configKeys);
 
-        if (!file_exists($fileName)) {
-            return [];
+        $missedConfigKeys = array_diff($configKeys, array_keys($configValues));
+
+        if ($missedConfigKeys) {
+            throw new RuntimeException(sprintf('Unable to read config keys %s', implode(', ', $missedConfigKeys)));
         }
 
-        include $fileName;
+        return $configValues;
+    }
 
-        return ${$this->getConfigVariableName()};
+    /**
+     * @return array<string>
+     */
+    protected function getConfigKeys(): array
+    {
+        return [static::CORE_NAMESPACES_CONFIG_KEY, static::PROJECT_NAMESPACES_CONFIG_KEY];
     }
 
     /**
@@ -223,7 +274,7 @@ class IntegratorConfig
         /** @var array<string, mixed> $config */
         $config = $this->config;
 
-        return $config[static::PROJECT_NAMESPACES];
+        return $config[static::PROJECT_NAMESPACES_CONFIG_KEY];
     }
 
     /**
@@ -234,7 +285,7 @@ class IntegratorConfig
         /** @var array<string, mixed> $config */
         $config = $this->config;
 
-        return $config[static::CORE_NAMESPACES];
+        return $config[static::CORE_NAMESPACES_CONFIG_KEY];
     }
 
     /**
@@ -281,14 +332,6 @@ class IntegratorConfig
     /**
      * @return string
      */
-    public function getApplicationSourceDir(): string
-    {
-        return APPLICATION_SOURCE_DIR;
-    }
-
-    /**
-     * @return string
-     */
     public function getConfigVariableName(): string
     {
         return 'config';
@@ -328,7 +371,7 @@ class IntegratorConfig
      */
     public function getIntegratorLockFilePath(): string
     {
-        return $this->getProjectRootDirectory() . 'integrator.lock';
+        return $this->getProjectRootDirectory() . static::INTEGRATOR_LOCK;
     }
 
     /**
@@ -371,59 +414,49 @@ class IntegratorConfig
     public function getManifestsRepository(): string
     {
         if (defined('TEST_INTEGRATOR_MODE')) {
-            return 'tests/_data/manifests/archive.zip';
+            return 'tests/_data/archive.zip';
         }
 
         return static::MANIFESTS_URL;
     }
 
     /**
-     * @return array
+     * @return string
      */
-    public function getApplications(): array
+    public function getPhpCsConfigPath(): string
     {
-        return [
-            'Client',
-            'Service',
-            'Shared',
-            'Yves',
-            'Zed',
-            'Glue',
-        ];
+        return $this->getProjectRootDirectory() . static::PHPCS_XML_FILE_NAME;
     }
 
     /**
-     * @return array<string>
+     * @return string
      */
-    public function getInternalPackagePathFragments(): array
+    public function getFileBucketName(): string
     {
-        return [
-            'spryker',
-            'spryker-shop',
-            'spryker-merchant-portal',
-        ];
+        return (string)getenv(static::INTEGRATOR_FILE_BUCKET_NAME);
     }
 
     /**
-     * @return array<string>
+     * @return string
      */
-    public function getPathsToInternalOrganizations(): array
+    public function getFileBucketCredentialsKey(): string
     {
-        $organizationPaths = [];
-        foreach ($this->organizationPathFragments as $organizationPathFragment) {
-            $nonsplitDirectory = sprintf('%s/vendor/spryker/%s/Bundles/', APPLICATION_ROOT_DIR, $organizationPathFragment);
-            if (is_dir($nonsplitDirectory)) {
-                $organizationPaths[] = $nonsplitDirectory;
+        return (string)getenv(static::INTEGRATOR_FILE_BUCKET_CREDENTIALS_KEY);
+    }
 
-                continue;
-            }
+    /**
+     * @return string
+     */
+    public function getFileBucketCredentialsSecret(): string
+    {
+        return (string)getenv(static::INTEGRATOR_FILE_BUCKET_CREDENTIALS_SECRET);
+    }
 
-            $splitDirectory = sprintf('%s/vendor/%s/', APPLICATION_ROOT_DIR, $organizationPathFragment);
-            if (is_dir($splitDirectory)) {
-                $organizationPaths[] = $splitDirectory;
-            }
-        }
-
-        return $organizationPaths;
+    /**
+     * @return string
+     */
+    public function getFileBucketRegion(): string
+    {
+        return (string)getenv(static::INTEGRATOR_FILE_BUCKET_REGION);
     }
 }

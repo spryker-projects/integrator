@@ -10,11 +10,17 @@ declare(strict_types=1);
 namespace SprykerSdkTest\Integrator\Builder\ClassModifier;
 
 use PhpParser\Node\Expr\FuncCall;
+use PhpParser\Node\Scalar\String_;
 use PhpParser\Node\Stmt\Return_;
 use SprykerSdkTest\Integrator\BaseTestCase;
 
 class ClassModifierTest extends BaseTestCase
 {
+    /**
+     * @var string
+     */
+    protected const TEST_INTEGRATOR_DEFAULT_CONFIG_PATH = '/src/Pyz/Zed/TestIntegratorDefault/TestIntegratorDefaultConfig.php';
+
     /**
      * @return void
      */
@@ -23,7 +29,7 @@ class ClassModifierTest extends BaseTestCase
         //Arrange
         $classInformationTransfer = $this->createClassInformationTransfer(
             '\Pyz\Zed\TestIntegratorDefault\TestIntegratorDefaultConfig',
-            './tests/_data/tests_files/test_integrator_config_module_class_modifier.php',
+            $this->getProjectMockCurrentPath() . static::TEST_INTEGRATOR_DEFAULT_CONFIG_PATH,
         );
         $classModifier = $this->getFactory()->createCommonClassModifier();
         $finder = $this->getFactory()->createClassNodeFinder();
@@ -35,8 +41,9 @@ class ClassModifierTest extends BaseTestCase
 
         //Assert
         $this->assertTrue(isset($stmts[0]));
-        $this->assertTrue(get_class($stmts[0]) === Return_::class);
-        $this->assertSame($stmts[0]->expr->name->parts[0], $value);
+        $this->assertInstanceOf(Return_::class, $stmts[0]);
+        $this->assertInstanceOf(String_::class, $stmts[0]->expr);
+        $this->assertSame($stmts[0]->expr->value, $value);
     }
 
     /**
@@ -47,7 +54,7 @@ class ClassModifierTest extends BaseTestCase
         //Arrange
         $classInformationTransfer = $this->createClassInformationTransfer(
             '\Pyz\Zed\TestIntegratorDefault\TestIntegratorDefaultConfig',
-            './tests/_data/tests_files/test_integrator_config_module_class_modifier.php',
+            $this->getProjectMockCurrentPath() . static::TEST_INTEGRATOR_DEFAULT_CONFIG_PATH,
         );
         $classModifier = $this->getFactory()->createCommonClassModifier();
         $finder = $this->getFactory()->createClassNodeFinder();

@@ -15,8 +15,16 @@ interface ArgumentBuilderInterface
 {
     /**
      * @param \SprykerSdk\Integrator\Transfer\ClassMetadataTransfer $classMetadataTransfer
+     * @param bool $withSource
      *
      * @return array<\PhpParser\Node\Arg>
      */
-    public function createAddPluginArguments(ClassMetadataTransfer $classMetadataTransfer): array;
+    public function createAddPluginArguments(ClassMetadataTransfer $classMetadataTransfer, bool $withSource = true): array;
+
+    /**
+     * @param array<int, \SprykerSdk\Integrator\Transfer\ClassArgumentMetadataTransfer> $classArgumentMetadataTransfers
+     *
+     * @return array<\PhpParser\Node\Arg>
+     */
+    public function getArguments(array $classArgumentMetadataTransfers): array;
 }

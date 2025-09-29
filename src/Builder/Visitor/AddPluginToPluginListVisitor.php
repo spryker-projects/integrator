@@ -12,24 +12,30 @@ namespace SprykerSdk\Integrator\Builder\Visitor;
 use PhpParser\BuilderFactory;
 use PhpParser\Node;
 use PhpParser\Node\Arg;
+use PhpParser\Node\ArrayItem;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Expr\Array_;
-use PhpParser\Node\Expr\ArrayItem;
+use PhpParser\Node\Expr\ArrayDimFetch;
 use PhpParser\Node\Expr\Assign;
 use PhpParser\Node\Expr\ClassConstFetch;
+use PhpParser\Node\Expr\ConstFetch;
 use PhpParser\Node\Expr\FuncCall;
 use PhpParser\Node\Expr\New_;
+use PhpParser\Node\Expr\Variable;
 use PhpParser\Node\Identifier;
 use PhpParser\Node\Name;
 use PhpParser\Node\Scalar\String_;
+use PhpParser\Node\Stmt;
 use PhpParser\Node\Stmt\ClassMethod;
 use PhpParser\Node\Stmt\Expression;
 use PhpParser\Node\Stmt\If_;
-use PhpParser\NodeTraverser;
+use PhpParser\Node\Stmt\Return_;
+use PhpParser\NodeVisitor;
 use PhpParser\NodeVisitorAbstract;
 use PhpParser\PrettyPrinter\Standard;
+use SprykerSdk\Integrator\Builder\ArgumentBuilder\ArgumentBuilderInterface;
+use SprykerSdk\Integrator\Builder\ClassLoader\ClassLoaderInterface;
 use SprykerSdk\Integrator\Builder\Visitor\PluginPositionResolver\PluginPositionResolverInterface;
-use SprykerSdk\Integrator\Helper\ClassHelper;
 use SprykerSdk\Integrator\Transfer\ClassMetadataTransfer;
 
 class AddPluginToPluginListVisitor extends NodeVisitorAbstract
@@ -42,7 +48,7 @@ class AddPluginToPluginListVisitor extends NodeVisitorAbstract
     /**
      * @var string
      */
-    protected const STATEMENT_ARRAY = 'Expr_Array';
+    protected const PLUGINS_VARIBLE = 'plugins';
 
     /**
      * @var string
@@ -65,15 +71,55 @@ class AddPluginToPluginListVisitor extends NodeVisitorAbstract
     protected $methodFound = false;
 
     /**
+     * @var \PhpParser\Node\Stmt\Expression|null
+     */
+    protected ?Expression $indexExpr;
+
+    /**
+     * @var \SprykerSdk\Integrator\Builder\ClassLoader\ClassLoaderInterface
+     */
+    protected ClassLoaderInterface $classLoader;
+
+    /**
+     * @var \SprykerSdk\Integrator\Builder\ArgumentBuilder\ArgumentBuilderInterface
+     */
+    protected ArgumentBuilderInterface $argumentBuilder;
+
+    /**
      * @param \SprykerSdk\Integrator\Transfer\ClassMetadataTransfer $classMetadataTransfer
      * @param \SprykerSdk\Integrator\Builder\Visitor\PluginPositionResolver\PluginPositionResolverInterface $pluginPositionResolver
+     * @param \SprykerSdk\Integrator\Builder\ArgumentBuilder\ArgumentBuilderInterface $argumentBuilder
+     * @param \SprykerSdk\Integrator\Builder\ClassLoader\ClassLoaderInterface $classLoader
+     * @param \PhpParser\Node\Stmt\Expression|null $indexExpr
      */
     public function __construct(
         ClassMetadataTransfer $classMetadataTransfer,
-        PluginPositionResolverInterface $pluginPositionResolver
+        PluginPositionResolverInterface $pluginPositionResolver,
+        ArgumentBuilderInterface $argumentBuilder,
+        ClassLoaderInterface $classLoader,
+        ?Expression $indexExpr = null
     ) {
         $this->classMetadataTransfer = $classMetadataTransfer;
         $this->pluginPositionResolver = $pluginPositionResolver;
+        $this->argumentBuilder = $argumentBuilder;
+        $this->classLoader = $classLoader;
+        $this->indexExpr = $indexExpr;
+    }
+
+    /**
+     * @param \PhpParser\Node $node
+     *
+     * @return \PhpParser\Node|int
+     */
+    public function leaveNode(Node $node)
+    {
+        if ($this->methodFound && $node instanceof ClassMethod && $node->name->toString() === $this->classMetadataTransfer->getTargetMethodNameOrFail()) {
+            $this->addNewPluginInToAssignList($node);
+
+            $this->methodFound = false;
+        }
+
+        return $node;
     }
 
     /**
@@ -85,6 +131,9 @@ class AddPluginToPluginListVisitor extends NodeVisitorAbstract
     {
         if ($node instanceof ClassMethod && $node->name->toString() === $this->classMetadataTransfer->getTargetMethodNameOrFail()) {
             $this->methodFound = true;
+            if ($this->classMetadataTransfer->getCondition()) {
+                return $this->addNewPluginWithConditionIntoList($node);
+            }
 
             return $node;
         }
@@ -113,6 +162,134 @@ class AddPluginToPluginListVisitor extends NodeVisitorAbstract
     }
 
     /**
+     * @param \PhpParser\Node\Stmt\ClassMethod $node
+     *
+     * @return \PhpParser\Node
+     */
+    protected function addNewPluginInToAssignList(ClassMethod $node): Node
+    {
+        $newStmts = (array)$node->stmts;
+        $returnStmt = array_pop($newStmts);
+        if (
+            !($returnStmt instanceof Return_) ||
+            !($returnStmt->expr instanceof Variable)
+        ) {
+            return $node;
+        }
+
+        $newStmts[] = $this->getAssignPlugin($returnStmt->expr);
+        $newStmts[] = $returnStmt;
+        $node->stmts = $newStmts;
+
+        return $node;
+    }
+
+    /**
+     * @param \PhpParser\Node\Stmt\ClassMethod $node
+     *
+     * @return \PhpParser\Node
+     */
+    protected function addNewPluginWithConditionIntoList(ClassMethod $node): Node
+    {
+        foreach ((array)$node->stmts as $stmt) {
+            if ($stmt instanceof If_ && $this->checkIfConditionExist($stmt)) {
+                return $node;
+            }
+        }
+        $newStmts = (array)$node->stmts;
+        $returnStmt = array_pop($newStmts);
+        if (!($returnStmt instanceof Return_)) {
+            return $node;
+        }
+
+        if ($returnStmt->expr instanceof Variable) {
+            $newStmts[] = $this->createNewConditionStatement($returnStmt->expr);
+        }
+        if ($returnStmt->expr instanceof FuncCall || $returnStmt->expr instanceof Array_) {
+            $newStmts[] = $this->createAssignArray(
+                static::PLUGINS_VARIBLE,
+                $returnStmt->expr instanceof Array_ ? $returnStmt->expr : null,
+            );
+            $newStmts[] = $this->createNewConditionStatement((new BuilderFactory())->var(static::PLUGINS_VARIBLE));
+            $returnStmt->expr = (new BuilderFactory())->var(static::PLUGINS_VARIBLE);
+        }
+        $newStmts[] = $returnStmt;
+        $node->stmts = $newStmts;
+
+        return $node;
+    }
+
+    /**
+     * @param string $varName
+     * @param \PhpParser\Node\Expr\Array_|null $initialArray
+     *
+     * @return \PhpParser\Node\Stmt\Expression
+     */
+    protected function createAssignArray(string $varName, ?Array_ $initialArray = null): Expression
+    {
+        return new Expression(
+            new Assign(
+                (new BuilderFactory())->var($varName),
+                $initialArray ?? new Array_(),
+            ),
+        );
+    }
+
+    /**
+     * @param \PhpParser\Node\Expr $name
+     *
+     * @return \PhpParser\Node\Stmt
+     */
+    protected function createNewConditionStatement(Expr $name): Stmt
+    {
+        return new If_(
+            new ConstFetch(
+                new Name((string)$this->classMetadataTransfer->getCondition()),
+            ),
+            [
+                'stmts' => [
+                    $this->getAssignPlugin($name),
+                ],
+            ],
+        );
+    }
+
+    /**
+     * @param \PhpParser\Node\Expr $name
+     *
+     * @return \PhpParser\Node\Stmt\Expression
+     */
+    protected function getAssignPlugin(Expr $name): Expression
+    {
+        return new Expression(
+            new Assign(
+                new ArrayDimFetch($name),
+                $this->createArrayItemWithInstanceOf()->value,
+            ),
+        );
+    }
+
+    /**
+     * @param \PhpParser\Node\Stmt\If_ $ifCondition
+     *
+     * @return bool
+     */
+    protected function checkIfConditionExist(If_ $ifCondition): bool
+    {
+        if ($this->getIfClausePrettyPrint($ifCondition) === $this->classMetadataTransfer->getCondition()) {
+            return true;
+        }
+
+        foreach ($ifCondition->stmts as $stmt) {
+            if ($stmt instanceof If_) {
+                return $this->checkIfConditionExist($stmt);
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * @param \PhpParser\Node\Stmt\If_ $ifCondition
      *
      * @return string
@@ -131,7 +308,7 @@ class AddPluginToPluginListVisitor extends NodeVisitorAbstract
      */
     protected function isArrayMergeFuncCallNode(FuncCall $node): bool
     {
-        return $node->name instanceof Name && $node->name->parts[0] === static::ARRAY_MERGE_FUNCTION;
+        return $node->name instanceof Name && $node->name->name === static::ARRAY_MERGE_FUNCTION;
     }
 
     /**
@@ -143,6 +320,14 @@ class AddPluginToPluginListVisitor extends NodeVisitorAbstract
     {
         if ($this->isPluginAddedInArrayMerge($node)) {
             return $node;
+        }
+
+        foreach ($node->args as $arg) {
+            if ($arg->value instanceof Array_) {
+                $this->addNewPlugin($arg->value);
+
+                return $node;
+            }
         }
 
         $node->args[] = new Arg($this->createArrayWithInstanceOf());
@@ -181,6 +366,10 @@ class AddPluginToPluginListVisitor extends NodeVisitorAbstract
     {
         foreach ($statement->stmts as $stmt) {
             if ($stmt instanceof Expression && $stmt->expr instanceof Assign) {
+                if ($stmt->expr->expr instanceof New_ && $stmt->expr->expr->class->toString() === $this->classMetadataTransfer->getSource()) {
+                    continue;
+                }
+
                 array_unshift($statement->stmts, $this->createNewAssignStatement($stmt->expr));
 
                 break;
@@ -196,7 +385,7 @@ class AddPluginToPluginListVisitor extends NodeVisitorAbstract
     protected function createNewAssignStatement(Assign $reference): Expression
     {
         return new Expression(new Assign($reference->var, (new BuilderFactory())->new(
-            (new ClassHelper())->getShortClassName($this->classMetadataTransfer->getSourceOrFail()),
+            $this->classMetadataTransfer->getSourceOrFail(),
         )));
     }
 
@@ -243,28 +432,31 @@ class AddPluginToPluginListVisitor extends NodeVisitorAbstract
 
         $items = [];
         $itemAdded = false;
+        $pluginList = $this->getPluginList($node);
         $beforePlugin = $this->pluginPositionResolver->getFirstExistPluginByPositions(
-            $this->getPluginList($node),
+            $pluginList,
             $this->classMetadataTransfer->getBefore()->getArrayCopy(),
         );
         $afterPlugin = $this->pluginPositionResolver->getFirstExistPluginByPositions(
-            $this->getPluginList($node),
+            $pluginList,
             $this->classMetadataTransfer->getAfter()->getArrayCopy(),
         );
         foreach ($node->items as $item) {
             if ($item === null || !($item->value instanceof New_)) {
+                $items[] = $item;
+
                 continue;
             }
 
             $nodeClassName = $item->value->class->toString();
-            if ($nodeClassName === $beforePlugin) {
+            if ($nodeClassName === $beforePlugin && !$itemAdded) {
                 $items[] = $this->createArrayItemWithInstanceOf();
                 $items[] = $item;
                 $itemAdded = true;
 
                 continue;
             }
-            if ($nodeClassName === $afterPlugin) {
+            if ($nodeClassName === $afterPlugin && !$itemAdded) {
                 $items[] = $item;
                 $items[] = $this->createArrayItemWithInstanceOf();
                 $itemAdded = true;
@@ -297,7 +489,6 @@ class AddPluginToPluginListVisitor extends NodeVisitorAbstract
     protected function getPluginList(Node $node): array
     {
         $plugins = [];
-
         foreach ($node->items as $item) {
             if ($item === null || !($item->value instanceof New_)) {
                 continue;
@@ -317,12 +508,7 @@ class AddPluginToPluginListVisitor extends NodeVisitorAbstract
     protected function isPluginAdded(Array_ $node): bool
     {
         foreach ($node->items as $item) {
-            if ($item === null || !($item->value instanceof New_)) {
-                continue;
-            }
-            $nodeClassName = $item->value->class->toString();
-
-            if ($this->isKeyEqualsToCurrentOne($item) && $nodeClassName === $this->classMetadataTransfer->getSourceOrFail()) {
+            if ($this->isArrayItemEqual($item)) {
                 return true;
             }
         }
@@ -331,7 +517,76 @@ class AddPluginToPluginListVisitor extends NodeVisitorAbstract
     }
 
     /**
-     * @param \PhpParser\Node\Expr\ArrayItem $node
+     * @param \PhpParser\Node\ArrayItem|null $item
+     *
+     * @return bool
+     */
+    protected function isArrayItemEqual(?ArrayItem $item): bool
+    {
+        $classToAdd = $this->classMetadataTransfer->getSourceOrFail();
+
+        if ($item === null || !($item->value instanceof New_)) {
+            return false;
+        }
+
+        $nodeClassName = $item->value->class->toString();
+        $usedParentClasses = [];
+        if ($this->classLoader->classExist($nodeClassName)) {
+            $usedParentClasses = $this->classLoader->loadClass($nodeClassName)->getParentClassNames();
+        }
+
+        if (
+            $this->isKeyEqualsToCurrentOne($item)
+            && ($nodeClassName === $classToAdd || in_array($classToAdd, $usedParentClasses))
+            && $this->isEqualArguments($item)
+        ) {
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * @param \PhpParser\Node\ArrayItem $item
+     *
+     * @return bool
+     */
+    protected function isEqualArguments(ArrayItem $item): bool
+    {
+        $value = $item->value;
+        if (!($value instanceof New_)) {
+            return false;
+        }
+
+        return (!$value->args && !count($this->classMetadataTransfer->getConstructorArguments())) ||
+            ($value->args && $this->isArgumentEqual($value->args));
+    }
+
+    /**
+     * @param array<\PhpParser\Node\Arg|\PhpParser\Node\VariadicPlaceholder> $args
+     *
+     * @return bool
+     */
+    protected function isArgumentEqual(array $args): bool
+    {
+        $standard = new Standard();
+        $arguments = $this->classMetadataTransfer->getConstructorArguments()->getArrayCopy();
+        foreach ($args as $index => $arg) {
+            $argument = $arguments[$index] ?? null;
+            if (!$argument) {
+                continue;
+            }
+            $argumentValue = json_decode($argument->getValue());
+            if ($standard->prettyPrintExpr($arg->value) === $argumentValue) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param \PhpParser\Node\ArrayItem $node
      *
      * @return bool
      */
@@ -343,7 +598,7 @@ class AddPluginToPluginListVisitor extends NodeVisitorAbstract
     }
 
     /**
-     * @param \PhpParser\Node\Expr\ArrayItem $node
+     * @param \PhpParser\Node\ArrayItem $node
      *
      * @return string|null
      */
@@ -361,49 +616,20 @@ class AddPluginToPluginListVisitor extends NodeVisitorAbstract
             return $node->key->value;
         }
 
-        return null;
+        return (new Standard())->prettyPrintExpr($node->key);
     }
 
     /**
-     * @return \PhpParser\Node\Expr\ArrayItem
+     * @return \PhpParser\Node\ArrayItem
      */
     protected function createArrayItemWithInstanceOf(): ArrayItem
     {
+        $args = $this->argumentBuilder->createAddPluginArguments($this->classMetadataTransfer, false);
+
         return new ArrayItem(
-            (new BuilderFactory())->new(
-                (new ClassHelper())->getShortClassName($this->classMetadataTransfer->getSourceOrFail()),
-            ),
-            $this->classMetadataTransfer->getIndex() ? $this->createIndexExpr($this->classMetadataTransfer->getIndex()) : null,
+            (new BuilderFactory())->new($this->classMetadataTransfer->getSourceOrFail(), $args),
+            $this->indexExpr !== null ? $this->indexExpr->expr : null,
         );
-    }
-
-    /**
-     * @param string $index
-     *
-     * @return \PhpParser\Node\Expr
-     */
-    protected function createIndexExpr(string $index): Expr
-    {
-        if (strpos($index, 'static::') === 0) {
-            $indexParts = explode('::', $index);
-
-            return new ClassConstFetch(
-                new Name('static'),
-                $indexParts[1],
-            );
-        }
-
-        if (strpos($index, '::') !== false) {
-            $indexParts = explode('::', $index);
-            $classNamespaceChain = explode('\\', $indexParts[0]);
-
-            return new ClassConstFetch(
-                new Name(end($classNamespaceChain)),
-                $indexParts[1],
-            );
-        }
-
-        return new String_($index);
     }
 
     /**
@@ -413,6 +639,6 @@ class AddPluginToPluginListVisitor extends NodeVisitorAbstract
     {
         $this->methodFound = false;
 
-        return NodeTraverser::DONT_TRAVERSE_CHILDREN;
+        return NodeVisitor::DONT_TRAVERSE_CHILDREN;
     }
 }

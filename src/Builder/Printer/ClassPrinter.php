@@ -18,6 +18,31 @@ use PhpParser\PrettyPrinter\Standard;
 class ClassPrinter extends Standard
 {
     /**
+     * Determine whether a list of nodes uses multiline formatting.
+     *
+     * @param list<\PhpParser\Node|null> $nodes Node list
+     *
+     * @return bool Whether multiline formatting is used
+     */
+    protected function isMultiline(array $nodes): bool
+    {
+        if (!$nodes) {
+            return false;
+        }
+
+        if (count($nodes) === 1 && current($nodes) !== null) {
+            $node = current($nodes);
+            $startPos = $node->getStartTokenPos() - 1;
+            $endPos = $node->getEndTokenPos() + 1;
+            $text = $this->origTokens !== null ? $this->origTokens->getTokenCode($startPos, $endPos, 0) : '';
+
+            return strpos($text, "\n") !== false;
+        }
+
+        return parent::isMultiline($nodes);
+    }
+
+    /**
      * @param \PhpParser\Node\Expr\Array_ $node
      *
      * @return string
@@ -70,5 +95,15 @@ class ClassPrinter extends Standard
         }
 
         return $result;
+    }
+
+    /**
+     * @param string $string
+     *
+     * @return string
+     */
+    protected function pSingleQuotedString(string $string): string
+    {
+        return '\'' . preg_replace("/'|\\\\(?=[\\\\']|$)/", '\\\\$0', $string) . '\'';
     }
 }

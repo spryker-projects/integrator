@@ -23,9 +23,9 @@ class ClassBuilderFacade implements ClassBuilderFacadeInterface
      * @param string $targetClassName
      * @param string $customOrganisation
      *
-     * @return \SprykerSdk\Integrator\Transfer\ClassInformationTransfer|null
+     * @return \SprykerSdk\Integrator\Transfer\ClassInformationTransfer
      */
-    public function resolveClass(string $targetClassName, string $customOrganisation = ''): ?ClassInformationTransfer
+    public function resolveClass(string $targetClassName, string $customOrganisation = ''): ClassInformationTransfer
     {
         return $this->getFactory()
             ->createClassResolver()
@@ -42,8 +42,8 @@ class ClassBuilderFacade implements ClassBuilderFacadeInterface
     public function storeClass(ClassInformationTransfer $classInformationTransfer): bool
     {
         return $this->getFactory()
-            ->createClassFileWriter()
-            ->storeClass($classInformationTransfer);
+            ->createFileWriter()
+            ->storeFile($classInformationTransfer);
     }
 
     /**
@@ -66,14 +66,19 @@ class ClassBuilderFacade implements ClassBuilderFacadeInterface
      * @param \SprykerSdk\Integrator\Transfer\ClassInformationTransfer $classInformationTransfer
      * @param string $constantName
      * @param mixed $value
+     * @param bool $isLiteral
      *
      * @return \SprykerSdk\Integrator\Transfer\ClassInformationTransfer
      */
-    public function setConstant(ClassInformationTransfer $classInformationTransfer, string $constantName, $value): ClassInformationTransfer
-    {
+    public function setConstant(
+        ClassInformationTransfer $classInformationTransfer,
+        string $constantName,
+        $value,
+        bool $isLiteral = false
+    ): ClassInformationTransfer {
         return $this->getFactory()
             ->createClassConstantModifier()
-            ->setConstant($classInformationTransfer, $constantName, $value);
+            ->setConstant($classInformationTransfer, $constantName, $value, $isLiteral);
     }
 
     /**
